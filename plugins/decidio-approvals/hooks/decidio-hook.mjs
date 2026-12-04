@@ -15,19 +15,20 @@
 //   3. For `prompt`, the pre-filter the shell `case` was: the SDK starts only when the prompt's JSON mentions Decidio (any case), so
 //      every other prompt costs one read of stdin.
 //   4. For `pretool`: the launcher refuses by itself. It reads the SDK's answer and passes it on only when the SDK exited
-//      0 and said nothing (a call it lets alone) or exactly one JSON object; if the SDK can't start, exits otherwise or on a signal, says
-//      something else, or runs past 140 s, the launcher prints a deny - so a Claude Code too old for `onFailure: "block"` (below 2.1.295)
+//      0 and said nothing (a call it lets alone) or exactly one JSON object in the answer's shape (answerOk: no decision, or a
+//      PreToolUse allow/deny/ask with its reason); if the SDK can't start, exits otherwise or on a signal, says something else or
+//      another shape, or runs past 140 s, the launcher prints a deny - so a Claude Code too old for `onFailure: "block"` (below 2.1.295)
 //      still gets a deny from a hook that failed. DECIDIO_HOOK_STARTED_AT tells the SDK when this began, so its hold ends in time.
 //   5. For `notice`: the one-time line to the person after an MCP call Decidio didn't
 //      check, answered here in this process, before step 1 - never through npx, which every MCP call would wait 0.8-1.1 s for. Its line is
-//      the SDK's hookNoticeScript() verbatim, the line every settings file runs with `node -e` (cli-smoke holds the two equal). It never
+//      the SDK's hookNoticeScript() verbatim, the line every settings file runs with `node -e` (tests hold the two equal). It never
 //      errors: any surprise is silence and exit 0.
-// The release pin moves with the SDK (packages/conformance/manifests.mjs holds every pin under the plugin to the SDK's version).
+// The release pin moves with the SDK: every release sets it to the SDK's version.
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.22.0";
+const SDK = "@decidio/sdk@0.23.0";
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
 
 const event = process.argv[2];
@@ -38,6 +39,15 @@ const require = createRequire(import.meta.url);
 const PRETOOL = event === "pretool";
 const PRETOOL_LIMIT_MS = 140_000;   // under the hook's own 150 s timeout, above the SDK's 120 s hold cap
 let answered = false;
+/** The pretool answer's shape - the same rule as the SDK's hookAnswerOk: one object with no permission decision (Claude Code's own check decides), or a PreToolUse decision of allow, deny or ask with
+ *  its reason. Anything else - a decision Claude Code doesn't know, another host's shape - is refused here. */
+function answerOk(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+  if (!("hookSpecificOutput" in o)) return true;
+  const h = o.hookSpecificOutput;
+  return !!h && typeof h === "object" && !Array.isArray(h) && h.hookEventName === "PreToolUse"
+    && ["allow", "deny", "ask"].includes(h.permissionDecision) && typeof h.permissionDecisionReason === "string";
+}
 /** pretool only: the launcher's own deny, printed once (a gate that cannot answer never answers yes). */
 function denyAndExit(why) {
   if (answered) return;
@@ -91,7 +101,7 @@ function runHook(input) {
       const text = Buffer.concat(out).toString("utf8").trim();
       if (code !== 0) return denyAndExit(`Decidio's hook failed (${code === null ? "stopped by a signal" : `exit ${code}`})`);
       let ok = text === "";   // exit 0, nothing said: a call the hook lets alone (Claude Code's own check decides)
-      if (!ok) { try { const j = JSON.parse(text); ok = !!j && typeof j === "object" && !Array.isArray(j); } catch { ok = false; } }
+      if (!ok) { try { ok = answerOk(JSON.parse(text)); } catch { ok = false; } }
       if (!ok) return denyAndExit("Decidio's hook gave an answer this launcher doesn't understand");
       answered = true;
       if (text) process.stdout.write(text + "\n");
