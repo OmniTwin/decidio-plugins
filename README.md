@@ -1,11 +1,11 @@
 # Decidio plugins
 
-Decidio is your organisation's record of what was decided or approved, by whom, and whether it still holds. This repository is
+Decidio is your organization's record of what was decided or approved, by whom, and whether it still holds. This repository is
 Decidio's plugin marketplace for Claude Code.
 
 | Plugin | For | What it does |
 |---|---|---|
-| `decidio` | Anyone who works with their organisation's decisions | The assistant checks your organisation's decisions, approvals and policies in Decidio whenever they could change the answer. The Decidio connector and the skill that says when to look. |
+| `decidio` | Anyone who works with their organization's decisions | The assistant checks your organization's decisions, approvals and policies in Decidio whenever they could change the answer. The Decidio connector and the skill that says when to look. |
 | `decidio-approvals` | Developers using Claude Code | A person approves Claude Code's destructive commands (`rm -rf`, `git push --force`, `DROP TABLE`, `terraform apply`, ...) before they run. Installs `decidio` with it. |
 
 ## Install in Claude Code

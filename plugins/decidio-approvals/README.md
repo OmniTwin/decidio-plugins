@@ -6,21 +6,21 @@ Decidio's own check off. The approver answers on their phone, Slack, Teams or th
 verifiable Authority Receipt for that exact command. Everything else runs as before. The plugin also sets up Decidio
 deploy approvals in a GitHub repository (a person approves each deploy before it runs).
 
-Installing it installs the `decidio` plugin too (the Decidio connector and the skill that checks your organisation's
+Installing it installs the `decidio` plugin too (the Decidio connector and the skill that checks your organization's
 decisions), which it depends on.
 
 ## Where it runs
 
 - **Claude Code**, on the computer where the plugin is installed (`claude plugin install` keeps it on that computer).
 - **Cowork, in the Claude app**, when the plugin is on the person's Claude account (added by the person, or by an
-  organisation's admin for everyone). It works there as on a laptop: the first risky command connects that Cowork machine
+  organization's admin for everyone). It works there as on a laptop: the first risky command connects that Cowork machine
   to Decidio once - through the Decidio connector's `connect_device`, or a link the workspace owner allows - and after that
   each risky command waits for a person's approval on their phone, Slack, Teams or the web.
 
 ## What runs on your computer
 
 Every hook runs `node ${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs <event>`. That small script enters the project folder
-and runs the pinned release of Decidio's SDK, `npx -y @decidio/sdk@0.25.0 hook <event>`. It needs Node 20.6+ and npm, and
+and runs the pinned release of Decidio's SDK, `npx -y @decidio/sdk@0.26.0 hook <event>`. It needs Node 20.6+ and npm, and
 **Claude Code 2.1.295 or later**: an older Claude Code lets a command through when a hook can't answer, and can't run these
 hooks (`npx @decidio/sdk connect` checks your version and says so). After the first MCP call to a server that Decidio's hook didn't read, a
 one-time line in the session says so (once per server per session; see "MCP tool calls" in the SDK's README).
@@ -53,4 +53,4 @@ one-time line in the session says so (once per server per session; see "MCP tool
 2. The first destructive command shows a link: the workspace owner opens it, checks the code and taps Allow, once for
    every project on this computer. Or run `npx @decidio/sdk connect` yourself.
 
-Privacy: https://decidioai.com/privacy/product - Licence: MIT - Publisher: OmniTwin Technologies Inc.
+Privacy: https://decidioai.com/privacy/product - License: MIT - Publisher: OmniTwin Technologies Inc.

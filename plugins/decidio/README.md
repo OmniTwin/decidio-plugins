@@ -1,7 +1,7 @@
 # Decidio
 
-Decidio is your organisation's record of what was decided or approved, by whom, and whether it still holds. This plugin
-lets your assistant (Claude, ChatGPT, Codex or Cursor) check that record whenever your organisation's own rules or past
+Decidio is your organization's record of what was decided or approved, by whom, and whether it still holds. This plugin
+lets your assistant (Claude, ChatGPT, Codex or Cursor) check that record whenever your organization's own rules or past
 decisions could change the answer - spending and approval limits, vendors and contracts, expenses, accounting entries, people
 processes, security and technology choices - even when you don't mention Decidio. It is not used for general knowledge,
 personal matters, or your own employment.
@@ -10,7 +10,7 @@ personal matters, or your own employment.
 
 - **The Decidio connector** (`https://mcp.decidioai.com/mcp`). You sign in to Decidio as yourself, so the assistant sees only
   the records you may see. Names and amounts reach the assistant as placeholders; the real values stay in Decidio.
-- **The `decidio` skill**, which tells the assistant when to look: before answering or drafting work your organisation's
+- **The `decidio` skill**, which tells the assistant when to look: before answering or drafting work your organization's
   decisions could change, and before acting on a plan with amounts. It tells the assistant to apply what is in force, to say
   when a decision was replaced or retired, to cite record numbers, and never to guess a masked value.
 
@@ -31,9 +31,9 @@ Ask a work question as you normally would; the assistant checks Decidio when it 
 coding agent runs a destructive command, see the commands in this repository's README.
 
 Examples:
-- "Draft the journal entry for the new laptops" - the assistant checks your capitalisation threshold first.
+- "Draft the journal entry for the new laptops" - the assistant checks your capitalization threshold first.
 - "Can I approve this $48,000 vendor invoice?" - it checks the spending and approval limits in force, with who set them.
 - "What did we decide about the analytics vendor's contract?" - it answers from the record and cites its number.
 
 Support: support@decidioai.com - Privacy: https://decidioai.com/privacy/product - Terms: https://decidioai.com/terms/product -
-Licence: MIT - Publisher: OmniTwin Technologies Inc.
+License: MIT - Publisher: OmniTwin Technologies Inc.

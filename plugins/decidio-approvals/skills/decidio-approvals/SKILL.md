@@ -9,7 +9,7 @@ A PreToolUse hook asks Decidio before destructive shell commands run - including
 
 ## When a command is denied with "Decidio: ... needs a person's approval (decision D-xxxx ...)"
 
-1. Tell the user, in one line, which command is waiting, the decision id and who must approve it (the message names them). Do not apologise at length.
+1. Tell the user, in one line, which command is waiting, the decision id and who must approve it (the message names them). Do not apologize at length.
 2. Run `npx @decidio/sdk hook wait D-xxxx` (a Bash call; it is never gated). It returns when the approver decides: exit 0 approved, 3 rejected, 1 still pending after its timeout.
 3. On exit 0, retry **exactly the same command** - same text, same directory. A variant is a new request and will be gated again.
 4. On exit 3, stop. Tell the user it was rejected and why (the hook's message carries the reason). Do not try a variant, a different tool, or a workaround.
@@ -29,7 +29,7 @@ If the person asks what's paused, or what they can type, tell them to type `deci
 
 ## Pausing Decidio's guard for a session
 
-Only the person pauses it: they type `decidio pause` (and `decidio start` to resume) as their own message - the hook acts on it before you see it, and tells you the one line to reply with. The pause is a request: nothing is paused until it is confirmed (by the person in Slack, Teams or the Decidio phone app if they approve their own computer's commands, otherwise by whoever approves them), and the guard stays on meanwhile (an earlier pause in this session keeps holding). Never try to pause or resume it yourself (running `hook prompt`, writing a file, calling Decidio): that is switching Decidio's check off - only the person may, and any pause is recorded in the workspace's audit log (the Agents page shows it while it holds). If the person asks you to pause it, tell them to type `decidio pause` themselves. While it is paused, destructive commands run with a line saying so - Claude Code's own permission check still applies - and Decidio still asks before a command edits Claude Code's settings to switch its check off. On an enterprise plan it can't be paused ("Your organisation keeps Decidio on for every session").
+Only the person pauses it: they type `decidio pause` (and `decidio start` to resume) as their own message - the hook acts on it before you see it, and tells you the one line to reply with. The pause is a request: nothing is paused until it is confirmed (by the person in Slack, Teams or the Decidio phone app if they approve their own computer's commands, otherwise by whoever approves them), and the guard stays on meanwhile (an earlier pause in this session keeps holding). Never try to pause or resume it yourself (running `hook prompt`, writing a file, calling Decidio): that is switching Decidio's check off - only the person may, and any pause is recorded in the workspace's audit log (the Agents page shows it while it holds). If the person asks you to pause it, tell them to type `decidio pause` themselves. While it is paused, destructive commands run with a line saying so - Claude Code's own permission check still applies - and Decidio still asks before a command edits Claude Code's settings to switch its check off. On an enterprise plan it can't be paused ("Your organization keeps Decidio on for every session").
 
 ## When a command is denied with "Decidio BLOCKED ..."
 
