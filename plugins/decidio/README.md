@@ -16,6 +16,22 @@ personal matters, or your own employment.
 
 No hooks and no programs: nothing from this plugin runs on your computer.
 
+## What the connector's tools change
+
+Most of the connector's tools only read your organization's records; each read is logged in your workspace's audit trail.
+A few send or change something:
+
+- **Sends to people:** `request_approval` asks your organization's approvers for a decision on an action taken in your name.
+  The approver receives the request in Decidio (the app and the web) and by Slack, Teams or
+  email. The assistant uses it before a consequential business action on your behalf (spending money, committing the
+  organization, changing a record of consequence), or when you ask. `await_approval` only reads the answer.
+- **Changes your context packs** (your own saved lists of decisions, which the assistant reads for context), only when you ask:
+  `create_pack` creates a pack, `add_to_pack` adds decisions to one, and `set_pack_trigger` replaces its trigger phrase and
+  title. A team pack's title and trigger are shared with everyone in that team.
+- **Deletes:** `remove_from_pack` removes entries from one of your packs. The decisions themselves are never changed or deleted.
+
+The assistant cannot approve, change a policy, or seal or edit a decision record.
+
 ## Setup
 
 1. Add the plugin:

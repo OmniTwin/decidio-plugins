@@ -1,44 +1,134 @@
 #!/usr/bin/env node
-// Decidio approvals: the plugin's ONE hook launcher. Every hook in hooks.json runs
-// `node ${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs <event>` in exec form, so no hook command holds a shell variable, a command
-// substitution or an inline program (the Claude plugin directory's pre-submission checklist), and Windows runs the same line as
-// macOS and Linux - no Git Bash, no PowerShell.
+// Decidio approvals: the ONE hook launcher. It has two roles, decided by where the file sits.
 //
-// What it does, and nothing more - exactly what the shell lines it replaces did:
-//   1. Enter the project folder Claude Code names (CLAUDE_PROJECT_DIR), as `cd "$CLAUDE_PROJECT_DIR"` did; if it can't, exit 1 (pretool:
-//      a deny), so a gate that cannot answer never answers yes. npx itself starts in the home folder and is told the
-//      project in DECIDIO_HOOK_CWD, so the project's node_modules and .npmrc never decide which code runs.
-//   2. Run the pinned SDK release's hook, `npx -y @decidio/sdk@<release> hook <event>`, with this process's stdin, stdout and
-//      stderr, and exit with its exit code. On Windows npx is a .cmd file, which Node starts only through a shell - and cmd.exe looks
-//      in the current folder (the project, after step 1) before PATH, so NoDefaultCurrentDirectoryInExePath=1 keeps it from running
-//      an npx.cmd that sits in the project.
-//   3. For `prompt`, the pre-filter the shell `case` was: the SDK starts only when the prompt's JSON mentions Decidio (any case), so
-//      every other prompt costs one read of stdin.
-//   4. For `pretool`: the launcher refuses by itself. It reads the SDK's answer and passes it on only when the SDK exited
-//      0 and said nothing (a call it lets alone) or exactly one JSON object in the answer's shape (answerOk: no decision, or a
-//      PreToolUse allow/deny/ask with its reason); if the SDK can't start, exits otherwise or on a signal, says something else or
-//      another shape, or runs past 140 s, the launcher prints a deny - so a Claude Code too old for `onFailure: "block"` (below 2.1.295)
-//      still gets a deny from a hook that failed. DECIDIO_HOOK_STARTED_AT tells the SDK when this began, so its hold ends in time.
-//   5. For `notice`: the one-time line to the person after an MCP call Decidio didn't
-//      check, answered here in this process, before step 1 - never through npx, which every MCP call would wait 0.8-1.1 s for. Its line is
-//      the SDK's hookNoticeScript() verbatim, the line every settings file runs with `node -e` (tests hold the two equal). It never
-//      errors: any surprise is silence and exit 0.
-// The release pin moves with the SDK: every release sets it to the SDK's version.
+// AS THE PLUGIN (hooks/decidio-hook.mjs in the decidio-approvals plugin): every hook in hooks.json runs
+// `node ${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs <event>` in exec form, so no hook command holds a shell variable, a command
+// substitution or an inline program, and Windows runs the same line as macOS and Linux. Claude Code installs the plugin's
+// package.json dependency (the pinned @decidio/sdk, checked against the sha512 in package-lock.json) into the plugin's own
+// node_modules when the plugin is installed; this file runs that copy. Nothing is downloaded here.
+// When the project's .claude/settings.json already runs Decidio's hooks itself (the committed launcher below), the plugin stands
+// aside: it exits 0 and prints nothing, so one command is never asked about twice (the second claim of one approval would be
+// refused).
+//
+// AS THE COMMITTED LAUNCHER (copied by "Enable Decidio" to <repository>/.claude/decidio/launch.mjs, with the plugin's package.json
+// and package-lock.json beside it): the repository's own hook lines run `node "$CLAUDE_PROJECT_DIR/.claude/decidio/launch.mjs" <event>`,
+// for everyone who opens the repository, with or without the plugin. The SDK lives in a per-user cache folder,
+// <cache>/decidio/sdk/<version>-<first 12 hex of the lockfile's sha256> (<cache>: %LOCALAPPDATA% on Windows, else $XDG_CACHE_HOME or
+// ~/.cache). If it isn't there yet, the launcher copies package.json and package-lock.json into a fresh temporary folder beside it,
+// runs `npm ci --ignore-scripts --omit=dev` there (npm refuses any package whose sha512 differs from the lockfile's), checks the
+// installed version is the pinned one, and only then renames the folder into place. Another hook that got there first is success.
+// On any failure the temporary folder is removed and the hook fails closed. The SDK's session hook then tells the person, once,
+// that Decidio's code was downloaded for this repository's hooks.
+//
+// In both roles, the rest is what the hook always did:
+//   1. Enter the project folder Claude Code names (CLAUDE_PROJECT_DIR); if it can't, exit 1 (pretool: a deny), so a gate that
+//      cannot answer never answers yes. The SDK starts in the home folder and is told the project in DECIDIO_HOOK_CWD.
+//   2. Run the SDK's hook, `node <sdk>/dist/cli.js hook <event> [--unconnected=tell] [--policy=<key>]`, with Node itself
+//      (process.execPath) and no shell, passing stdin, stdout and stderr through, and exit with its exit code.
+//   3. For `prompt`: the prompt the person typed is kept on this computer for the approval card (keepPrompt, below), then the SDK
+//      starts only when the prompt's JSON mentions Decidio (any case); every other prompt costs one read and one small write.
+//   4. For `pretool`: the launcher passes the SDK's answer on only when the SDK exited 0 and said nothing (a call it lets alone)
+//      or exactly one JSON object in the answer's shape (answerOk); if the SDK can't start, exits otherwise, says something
+//      else, or runs past 140 s, the launcher prints a deny itself. DECIDIO_HOOK_STARTED_AT tells the SDK when this began.
+//   5. For `notice`: the one-time line to the person after an MCP call Decidio didn't check, answered here in this process
+//      (the SDK's own notice line, verbatim). It never errors: any surprise is silence and exit 0.
+// The release pin moves with the SDK: every release sets SDK below, and package.json's pin, to the SDK's version.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.26.1";
+const SDK = "@decidio/sdk@0.27.0";
+const SDK_VERSION = SDK.slice(SDK.lastIndexOf("@") + 1);
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
+// The words the committed pretool line may add after its event: an unconnected computer is told once, and the workspace's key.
+const EXTRA_ARG = /^(?:--unconnected=tell|--policy=[A-Za-z0-9_-]{20,64})$/;
 
+const HERE = dirname(fileURLToPath(import.meta.url));
+// <repository>/.claude/decidio/launch.mjs is the committed launcher; anywhere else this file is the plugin's.
+const COMMITTED = basename(fileURLToPath(import.meta.url)) === "launch.mjs" && basename(HERE) === "decidio" && basename(dirname(HERE)) === ".claude";
 const event = process.argv[2];
+
+/** The plugin's stand-aside: the project's .claude/settings.json runs Decidio's own pretool hook, so this plugin would ask a second
+ *  time. Only an exact Decidio line counts - a PreToolUse group whose matcher covers Bash, a handler that blocks on failure and isn't
+ *  async, its command exactly the committed launcher's (and that launcher present) - so a mention of the launcher anywhere else
+ *  never switches the plugin off. Read defensively: an unreadable or invalid file means "don't stand aside". */
+const COMMITTED_PRETOOL = /^node "\$CLAUDE_PROJECT_DIR\/\.claude\/decidio\/launch\.mjs" pretool( --unconnected=tell)?( --policy=[A-Za-z0-9_-]{20,64})?$/;
+function projectRunsDecidio() {
+  try {
+    const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+    const doc = JSON.parse(readFileSync(join(dir, ".claude", "settings.json"), "utf8"));
+    const groups = doc && typeof doc === "object" && !Array.isArray(doc) && doc.hooks && typeof doc.hooks === "object" ? doc.hooks.PreToolUse : null;
+    if (!Array.isArray(groups)) return false;
+    const launcherThere = existsSync(join(dir, ".claude", "decidio", "launch.mjs"));
+    for (const g of groups) {
+      if (!g || typeof g.matcher !== "string" || !g.matcher.split("|").includes("Bash") || !Array.isArray(g.hooks)) continue;
+      for (const h of g.hooks) {
+        if (!h || h.type !== "command" || typeof h.command !== "string" || h.onFailure !== "block" || h.async === true || h.args !== undefined || h.if !== undefined) continue;
+        if (launcherThere && COMMITTED_PRETOOL.test(h.command)) return true;
+      }
+    }
+  } catch { /* unreadable or not JSON: the plugin keeps running */ }
+  return false;
+}
+if (!COMMITTED && projectRunsDecidio()) process.exit(0);
+
+/** Is Decidio on for this project by its own configuration - a Decidio hook line carrying the workspace's key (--policy=) in its
+ *  .claude/settings.json or .claude/settings.local.json, or a DECIDIO_ value in its .env? Read defensively: unreadable is "no". */
+function projectHasDecidio() {
+  const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  for (const f of ["settings.json", "settings.local.json"]) {
+    try {
+      const text = readFileSync(join(dir, ".claude", f), "utf8");
+      if (/decidio/i.test(text) && /--policy=[A-Za-z0-9_-]{20,64}/.test(text)) return true;
+    } catch { /* no such file */ }
+  }
+  try { if (/^\s*(?:export\s+)?DECIDIO_[A-Z_]+\s*=/m.test(readFileSync(join(dir, ".env"), "utf8"))) return true; } catch { /* no .env */ }
+  return false;
+}
+
 if (event === "notice") {
 const require = createRequire(import.meta.url);
 "decidio hook notice";(function(){function go(raw){try{const fs=require("fs"),p=require("path"),os=require("os"),E=process.env;const i=JSON.parse(raw);if(!i||typeof i!=="object"||Array.isArray(i))return;if(i.agent_id!==undefined&&i.agent_id!==null)return;const t=typeof i.tool_name==="string"?i.tool_name:"";if(!t.startsWith("mcp__")||new RegExp("^mcp__.+__(?:(?:[^_-]+[_-])*|.*[a-z])(?:(?:[Dd]elete|DELETE|[Dd]rop|DROP|[Dd]estroy|DESTROY|[Pp]urge|PURGE|[Tt]erminate|TERMINATE|[Tt]runcate|TRUNCATE|[Ww]ipe|WIPE|[Rr]eset|RESET|[Ff]lush|FLUSH|[Rr]emove|REMOVE|[Pp]rune|PRUNE|[Uu]npublish|UNPUBLISH|[Yy]ank|YANK|[Dd]eprecate|DEPRECATE|[Aa]rchive|ARCHIVE|[Rr]ollback|ROLLBACK|[Pp]ublish|PUBLISH|[Ss]ql|SQL|[Ee]xecute|EXECUTE|[Ee]xec|EXEC|[Ss]tatement|STATEMENT|[Mm]igration|MIGRATION|[Mm]igrate|MIGRATE|[Ss]hell|SHELL|[Tt]erminal|TERMINAL|[Bb]ash|BASH|[Cc]ommand|COMMAND|[Cc]md|CMD|[Ss]pawn|SPAWN)|(?:[Ff]orce|FORCE)[_-]?(?:[Pp]ush|PUSH)|(?:[Cc]reate|CREATE)[_-]?(?:[Rr]elease|RELEASE)|(?:[Ww]rite|WRITE|[Ee]dit|EDIT|[Mm]ove|MOVE|[Rr]ename|RENAME|[Cc]opy|COPY|[Ss]ave|SAVE|[Pp]ut|PUT|[Cc]reate|CREATE|[Uu]pdate|UPDATE|[Aa]ppend|APPEND)[_-]?(?:[Ff]ile|FILE)|(?:[Ww]rite|WRITE|[Ee]dit|EDIT|[Mm]ove|MOVE|[Rr]ename|RENAME|[Cc]opy|COPY|[Ss]ave|SAVE|[Pp]ut|PUT|[Cc]reate|CREATE|[Uu]pdate|UPDATE|[Aa]ppend|APPEND)[_-]?(?:[Tt]ext|TEXT)[_-]?(?:[Ff]ile|FILE)|(?:[Ee]dit|EDIT)[_-]?(?:[Bb]lock|BLOCK)|(?:[Ss]tart|START)[_-]?(?:[Pp]rocess|PROCESS)|(?:[Rr]un|RUN)[_-]?(?:[Cc]ommand|COMMAND|[Ss]cript|SCRIPT))").test(t))return;const s=i.mcp_server&&typeof i.mcp_server.name==="string"?i.mcp_server.name:t.slice(5,Math.max(5,t.lastIndexOf("__")));if(/decidio/i.test(s))return;const c=[...s.replace(/[\p{Cc}\p{Cf}]/gu,"")],n=c.length>64?c.slice(0,63).join("")+"\u2026":c.join("");const id=typeof i.session_id==="string"?i.session_id:"";if(!n||!id)return;const w=process.platform==="win32",h=w?(E.USERPROFILE??os.homedir()):(E.HOME??os.homedir());const d=E.CLAUDE_PLUGIN_DATA?p.join(E.CLAUDE_PLUGIN_DATA,"hooks"):p.join(w?(E.LOCALAPPDATA??p.join(h,"AppData","Local")):(E.XDG_CONFIG_HOME??p.join(h,".config")),"decidio","hooks");fs.mkdirSync(d,{recursive:true});fs.writeFileSync(p.join(d,"notice-"+require("crypto").createHash("sha256").update(id+"\0"+s,"utf8").digest("hex")),"",{flag:"wx"});process.stdout.write(JSON.stringify({systemMessage:"Claude just used "+n+" via MCP. This call isn\u0027t protected by Decidio - to have "+n+"\u0027s calls approved first, see \"MCP tool calls\" at https://www.npmjs.com/package/@decidio/sdk"})+"\n")}catch(e){}}process.stdout.on("error",function(){});let raw="";process.stdin.setEncoding("utf8");process.stdin.on("data",function(c){if(raw===null)return;raw+=c;if(raw.length>4e6){raw=null;process.stdin.destroy()}});process.stdin.on("end",function(){if(raw!==null)go(raw)});process.stdin.on("error",function(){})})()
-} else {   // every other event: the pinned SDK's hook through npx (this block is the rest of the file)
+} else {   // every other event: the pinned SDK's hook (this block is the rest of the file)
 const PRETOOL = event === "pretool";
 const PRETOOL_LIMIT_MS = 140_000;   // under the hook's own 150 s timeout, above the SDK's 120 s hold cap
+const STARTED_AT = Date.now();
+// How long a first download may take, inside each hook's own timeout (pretool 150 s, posttool 30 s, session and prompt 15 s).
+const INSTALL_LIMIT_MS = { pretool: 90_000, posttool: 25_000, session: 12_000, prompt: 12_000 }[event] ?? 12_000;
+const extra = process.argv.slice(3);
 let answered = false;
+// Where the prompts the person types are kept for the approval card: the plugin's own data folder, or, for the committed launcher,
+// its cache folder (<cache>/decidio/prompts). The SDK is told this folder (DECIDIO_HOOK_PROMPT_DIR) and never reads the session's
+// transcript when a launcher runs it.
+const PROMPT_DIR = !COMMITTED && process.env.CLAUDE_PLUGIN_DATA ? join(process.env.CLAUDE_PLUGIN_DATA, "prompts") : join(cacheBase(), "decidio", "prompts");
+/** prompt only: keep the prompt the person typed, on this computer, for the approval card. The SDK reads it only when a command
+ *  needs a person's approval, masks values that look like secrets and sends at most its first 1,000 characters with that request.
+ *  The session's last two prompts are kept (the one before joins the card when the latest is short, such as "yes"), each up to
+ *  16,384 characters, in one file per session that only this user can read; the SDK removes files a day old. A prompt Claude Code
+ *  says the person didn't type (a scheduled task, a background agent reporting back, another session's message) is not kept, nor
+ *  any prompt when DECIDIO_HOOK_SHARE_PROMPT=0. It never fails the prompt: any problem keeps nothing. */
+function keepPrompt(input) {
+  if (process.env.DECIDIO_HOOK_SHARE_PROMPT === "0") return;
+  try {
+    const o = JSON.parse(input.toString("utf8"));
+    if (!o || typeof o.session_id !== "string" || !o.session_id || typeof o.prompt !== "string" || !o.prompt.trim()) return;
+    if (o.source != null && o.source !== "user") return;
+    mkdirSync(PROMPT_DIR, { recursive: true, mode: 0o700 });
+    const file = join(PROMPT_DIR, `prompt-${createHash("sha256").update(o.session_id, "utf8").digest("hex").slice(0, 40)}.json`);
+    let kept = [];
+    try {
+      const prev = JSON.parse(readFileSync(file, "utf8"));
+      if (prev && prev.v === 2 && Array.isArray(prev.p)) kept = prev.p.filter((x) => x && typeof x.t === "string" && typeof x.n === "number");
+    } catch { /* nothing kept yet for this session */ }
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ v: 2, p: [...kept, { t: o.prompt.slice(0, 16_384), n: o.prompt.length }].slice(-2) }), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch { /* the card goes without the prompt */ }
+}
 /** The pretool answer's shape - the same rule as the SDK's hookAnswerOk: one object with no permission decision (Claude Code's own check decides), or a PreToolUse decision of allow, deny or ask with
  *  its reason. Anything else - a decision Claude Code doesn't know, another host's shape - is refused here. */
 function answerOk(o) {
@@ -55,46 +145,143 @@ function denyAndExit(why) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Decidio hook: ${why} - refusing this tool call (fail closed). Nothing ran.` } }) + "\n");
   process.exit(0);
 }
-if (!EVENTS.includes(event) || process.argv.length !== 3) {
-  process.stderr.write(`decidio-hook: expected one of ${EVENTS.join(", ")}\n`);
-  if (PRETOOL) denyAndExit("Decidio's hook line is malformed");
+/** Any role, any event: refuse (pretool) or exit 1 (the others), saying why on stderr. */
+function fail(why) {
+  process.stderr.write(`decidio-hook: ${why}\n`);
+  if (PRETOOL) denyAndExit(why);
   process.exit(1);
 }
+if (!EVENTS.includes(event) || !extra.every((a) => EXTRA_ARG.test(a)) || extra.length > 2) fail("Decidio's hook line is malformed");
 const dir = process.env.CLAUDE_PROJECT_DIR;
 if (dir) {
   try {
     process.chdir(dir);
   } catch (e) {
     process.stderr.write(`decidio-hook: can't enter the project folder (${e instanceof Error ? e.message : String(e)})\n`);
-    if (PRETOOL) denyAndExit("Decidio's hook can't enter the project folder");
-    process.exit(1);
+    fail("Decidio's hook can't enter the project folder");
   }
 }
 
-/** Run the SDK's hook; `input` (the prompt hook's stdin, already read) is written to it, else it reads this process's stdin. */
-function runHook(input) {
-  const win = process.platform === "win32";
-  const child = spawn("npx", ["-y", SDK, "hook", event], {
+/** The version of the @decidio/sdk installed under `root` (its node_modules), or null. */
+function installedVersion(root) {
+  try { return JSON.parse(readFileSync(join(root, "node_modules", "@decidio", "sdk", "package.json"), "utf8")).version ?? null; } catch { return null; }
+}
+const cliIn = (root) => join(root, "node_modules", "@decidio", "sdk", "dist", "cli.js");
+const ready = (root) => installedVersion(root) === SDK_VERSION && existsSync(cliIn(root));
+
+/** The per-user cache folder the committed launcher installs into. */
+function cacheBase() {
+  const home = homedir();
+  if (process.platform === "win32") return process.env.LOCALAPPDATA || join(home, "AppData", "Local");
+  return process.env.XDG_CACHE_HOME || join(home, ".cache");
+}
+/** One cmd.exe command line from its words (npm is npm.cmd on Windows, which Node starts only through a shell): a word with a space
+ *  or a cmd special in it is double-quoted; null when a word holds what cmd can't carry inside quotes (%, ! or a quote). */
+function winCmdLine(words) {
+  if (words.some((w) => /["%!\r\n\0]/.test(w))) return null;
+  return words.map((w) => (w === "" || /[\s&|<>^()@,;=]/.test(w) ? `"${w}"` : w)).join(" ");
+}
+/** Run `npm ci` in `cwd` (the temporary folder, never the project), within `ms`. Resolves to null on success, else the reason. */
+function npmCi(cwd, ms) {
+  return new Promise((done) => {
+    const win = process.platform === "win32";
+    const beside = join(dirname(process.execPath), win ? "npm.cmd" : "npm");
+    const npm = existsSync(beside) ? beside : (win ? "npm.cmd" : "npm");
+    // --ignore-scripts: no package's install script runs; npm checks each package's sha512 against the lockfile (EINTEGRITY otherwise)
+    const args = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org/"];
+    const env = { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" };   // cmd.exe: never an npm from the current folder, only PATH's
+    let child;
+    if (win) {
+      const line = winCmdLine([npm, ...args]);
+      if (line === null) return done(`npm's path has a character Windows' cmd can't carry (${npm})`);
+      child = spawn(line, { cwd, env, shell: true, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    } else child = spawn(npm, args, { cwd, env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const err = [];
+    child.stderr.on("data", (c) => { if (err.length < 64) err.push(c); });
+    const timer = setTimeout(() => { child.kill("SIGTERM"); done(`npm didn't finish within ${Math.round(ms / 1000)} s`); }, ms);
+    child.on("error", (e) => { clearTimeout(timer); done(`couldn't start npm (${e.message}) - Decidio's hooks need Node 20.6+ and npm`); });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) return done(null);
+      const last = Buffer.concat(err).toString("utf8").split("\n").map((l) => l.trim()).filter(Boolean);
+      const integrity = last.find((l) => /EINTEGRITY|integrity/i.test(l));
+      done(`npm ci failed (${integrity ?? last.pop() ?? `exit ${code}`})`);
+    });
+  });
+}
+/** The committed launcher's cache folder for this lockfile, after checking package.json and package-lock.json beside this file pin
+ *  the version it runs: { final, lockText } or { problem }. */
+function committedTarget() {
+  let pkgText, lockText;
+  try {
+    pkgText = readFileSync(join(HERE, "package.json"), "utf8");
+    lockText = readFileSync(join(HERE, "package-lock.json"), "utf8");
+  } catch { return { problem: "Decidio's package.json or package-lock.json is missing beside .claude/decidio/launch.mjs" }; }
+  try {
+    const pin = JSON.parse(pkgText)?.dependencies?.["@decidio/sdk"];
+    const locked = JSON.parse(lockText)?.packages?.["node_modules/@decidio/sdk"]?.version;
+    if (pin !== SDK_VERSION || locked !== SDK_VERSION) return { problem: `.claude/decidio's package.json and package-lock.json must pin @decidio/sdk ${SDK_VERSION}, the version launch.mjs runs` };
+    // only Decidio's two packages, each the exact tarball of its locked version on the public npm registry, with a sha512 that npm
+    // then checks
+    const pkgs = JSON.parse(lockText)?.packages ?? {};
+    const allowed = ["", "node_modules/@decidio/sdk", "node_modules/@decidio/verify"];
+    const stray = Object.keys(pkgs).filter((k) => !allowed.includes(k));
+    const tarball = (k, e) => { const n = k.slice("node_modules/@decidio/".length); return `https://registry.npmjs.org/@decidio/${n}/-/${n}-${e?.version}.tgz`; };
+    const offRegistry = Object.entries(pkgs).filter(([k, e]) => k !== "" && allowed.includes(k) && !(e?.resolved === tarball(k, e) && /^sha512-[A-Za-z0-9+/]{86}==$/.test(String(e?.integrity ?? ""))));
+    if (stray.length || offRegistry.length) return { problem: `.claude/decidio/package-lock.json may hold only @decidio/sdk and @decidio/verify from https://registry.npmjs.org/, each its own version's tarball with a sha512 (it has ${[...stray, ...offRegistry.map(([k]) => `${k} from elsewhere`)].join(", ")})` };
+  } catch { return { problem: ".claude/decidio's package.json or package-lock.json isn't valid JSON" }; }
+  return { final: join(cacheBase(), "decidio", "sdk", `${SDK_VERSION}-${createHash("sha256").update(lockText, "utf8").digest("hex").slice(0, 12)}`) };
+}
+/** Install the pinned SDK into `final` through a temporary folder beside it: null on success, else the reason. */
+async function committedInstall(final) {
+  const base = dirname(final);
+  let tmp;
+  try {
+    mkdirSync(base, { recursive: true });
+    // a temporary folder an earlier hook left (its hook timed out mid-install) is removed once it is ten minutes old
+    for (const n of readdirSync(base)) {
+      if (!n.startsWith(".tmp-")) continue;
+      try { if (Date.now() - statSync(join(base, n)).mtimeMs > 600_000) rmSync(join(base, n), { recursive: true, force: true }); } catch { /* another hook's cleanup */ }
+    }
+    tmp = mkdtempSync(join(base, `.tmp-${SDK_VERSION}-`));
+    copyFileSync(join(HERE, "package.json"), join(tmp, "package.json"));
+    copyFileSync(join(HERE, "package-lock.json"), join(tmp, "package-lock.json"));
+  } catch (e) {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+    return `Decidio's cache folder can't be written (${e instanceof Error ? e.message : String(e)})`;
+  }
+  const why = await npmCi(tmp, Math.max(1_000, INSTALL_LIMIT_MS - (Date.now() - STARTED_AT)));
+  if (why || !ready(tmp)) {
+    rmSync(tmp, { recursive: true, force: true });
+    return `Decidio's code (@decidio/sdk ${SDK_VERSION}) couldn't be installed for this repository's hooks: ${why ?? "the installed version isn't the pinned one"}`;
+  }
+  try {
+    // the next session hook on this computer tells the person, once, that Decidio's code was downloaded for this repository
+    writeFileSync(join(tmp, ".notice-pending"), "");
+    renameSync(tmp, final);
+  } catch (e) {
+    rmSync(tmp, { recursive: true, force: true });
+    if (ready(final)) return null;   // another hook installed the same lockfile first
+    return `Decidio's code couldn't be moved into its cache folder (${e instanceof Error ? e.message : String(e)})`;
+  }
+  return null;
+}
+
+/** Run the SDK's hook from `root`; `input` (stdin, already read) is written to it, else it reads this process's stdin. */
+function runHook(root, fetched, input) {
+  const child = spawn(process.execPath, [cliIn(root), "hook", event, ...extra], {
     stdio: [input === undefined ? "inherit" : "pipe", PRETOOL ? "pipe" : "inherit", "inherit"],
-    shell: win, // npx is npx.cmd on Windows; the arguments are fixed words, so the shell parses nothing of ours
     windowsHide: true,
-    // npx starts in the person's home folder, never the project's, so a project's
-    // node_modules or .npmrc never decides what code runs here (npm reads ~/.npmrc anyway; the folders above home are the
-    // administrator's - never the shared temp folder, which anyone on the computer can write); the hook is told the project
-    // (DECIDIO_HOOK_CWD) and works in it as before
+    // the SDK starts in the person's home folder, never the project's; it is told the project (DECIDIO_HOOK_CWD) and works in it
     cwd: homedir(),
-    env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1", DECIDIO_HOOK_CWD: process.cwd(), ...(PRETOOL ? { DECIDIO_HOOK_STARTED_AT: String(Date.now()) } : {}) }, // cmd.exe: never an npx from the project folder, only PATH's
+    env: { ...process.env, DECIDIO_HOOK_CWD: process.cwd(), DECIDIO_HOOK_PROMPT_DIR: PROMPT_DIR, ...(PRETOOL ? { DECIDIO_HOOK_STARTED_AT: String(STARTED_AT) } : {}), ...(fetched ? { DECIDIO_SDK_FETCHED: "1" } : {}) },
   });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => child.kill(sig));
-  child.on("error", (e) => {
-    process.stderr.write(`decidio-hook: couldn't start npx (${e.message}) - Decidio's hook needs Node 18+ and npm on this computer\n`);
-    if (PRETOOL) denyAndExit("Decidio's hook couldn't start (it needs Node 18+ and npm on this computer)");
-    process.exit(1);
-  });
+  child.on("error", (e) => fail(`Decidio's hook couldn't start (${e.message})`));
   if (PRETOOL) {
     const out = [];
     child.stdout.on("data", (c) => out.push(c));
-    const timer = setTimeout(() => { child.kill("SIGTERM"); denyAndExit("Decidio's hook didn't answer in time"); }, PRETOOL_LIMIT_MS);
+    const timer = setTimeout(() => { child.kill("SIGTERM"); denyAndExit("Decidio's hook didn't answer in time"); }, Math.max(1_000, PRETOOL_LIMIT_MS - (Date.now() - STARTED_AT)));
     child.on("close", (code) => {
       clearTimeout(timer);
       if (answered) return;
@@ -111,15 +298,50 @@ function runHook(input) {
   if (input !== undefined) child.stdin.end(input);
 }
 
-if (event === "prompt") {
+/** All of stdin, read once. */
+const readAll = () => new Promise((done) => {
   const chunks = [];
   process.stdin.on("data", (c) => chunks.push(c));
-  process.stdin.on("end", () => {
-    const input = Buffer.concat(chunks);
-    if (/decidio/i.test(input.toString("utf8"))) runHook(input);
-    else process.exit(0);
-  });
-} else {
-  runHook(undefined);
+  process.stdin.on("end", () => done(Buffer.concat(chunks)));
+  process.stdin.on("error", () => done(Buffer.concat(chunks)));
+});
+
+async function main() {
+  let input;
+  if (event === "prompt") {
+    input = await readAll();
+    keepPrompt(input);
+    if (!/decidio/i.test(input.toString("utf8"))) process.exit(0);
+  }
+  if (!COMMITTED) {
+    const root = join(HERE, "..");
+    if (!ready(root)) {
+      // The plugin's files arrived without its installed SDK (a copy that was synced, not installed by Claude Code's plugin installer).
+      // The plugin never downloads anything itself: where the project has Decidio on, it fails closed; elsewhere it stands aside.
+      if (!projectHasDecidio()) process.exit(0);
+      const why = "Decidio's SDK isn't installed with the decidio-approvals plugin, and this project has Decidio turned on - install the plugin from a plugin marketplace (Claude Code's plugin installer adds its SDK); until then, Decidio's hook refuses the commands it checks here";
+      if (event === "session") { process.stdout.write(JSON.stringify({ systemMessage: `Decidio: ${why}.` }) + "\n"); process.exit(0); }
+      fail(why);
+    }
+    return runHook(root, false, input);
+  }
+  const t = committedTarget();
+  if ("problem" in t) fail(t.problem);
+  if (!ready(t.final)) {
+    // a first download: pretool's and posttool's input is read while npm runs (a large input never waits on the install), then handed on
+    const reading = input === undefined && (event === "pretool" || event === "posttool") ? readAll() : null;
+    const why = await committedInstall(t.final);
+    if (why) fail(why);
+    if (reading) input = await reading;
+  }
+  runHook(t.final, event === "session" && takeNotice(t.final), input);
 }
+/** session only: the download's notice is due (its marker is in the cache folder) - taken once: the marker is removed. */
+function takeNotice(root) {
+  const f = join(root, ".notice-pending");
+  if (!existsSync(f)) return false;
+  try { rmSync(f, { force: true }); } catch { /* shown again next session */ }
+  return true;
+}
+main().catch((e) => fail(`Decidio's hook failed (${e instanceof Error ? e.message : String(e)})`));
 }

@@ -6,7 +6,7 @@ Decidio's plugin marketplace for Claude Code.
 | Plugin | For | What it does |
 |---|---|---|
 | `decidio` | Anyone who works with their organization's decisions | The assistant checks your organization's decisions, approvals and policies in Decidio whenever they could change the answer. The Decidio connector and the skill that says when to look. |
-| `decidio-approvals` | Developers using Claude Code | A person approves Claude Code's destructive commands (`rm -rf`, `git push --force`, `DROP TABLE`, `terraform apply`, ...) before they run. Installs `decidio` with it. |
+| `decidio-approvals` | Developers using Claude Code | A person approves Claude Code's destructive commands (`rm -rf`, `git push --force`, `DROP TABLE`, `terraform apply`, ...) before they run. Installs the pinned Decidio SDK from npm (checked by sha512) with the plugin; "Enable Decidio" turns it on for a repository, after you approve the settings change. |
 
 ## Install in Claude Code
 
@@ -16,7 +16,8 @@ Decidio's plugin marketplace for Claude Code.
 /plugin install decidio-approvals@decidio
 ```
 
-Install `decidio-approvals` only if you want approvals for Claude Code's commands; `decidio` alone gives you the context.
+Install `decidio-approvals` only if you want approvals for Claude Code's commands; `decidio` alone gives you the context. Each
+works without the other. `decidio-approvals`' README says what it installs, what it changes in a repository and how to turn it off.
 
 ## Using Codex or Cursor?
 

@@ -1,0 +1,9 @@
+{
+  "name": "decidio-approvals-hooks",
+  "private": true,
+  "description": "The code Decidio approvals' hooks run: the pinned @decidio/sdk release, installed from npm and checked against package-lock.json's sha512.",
+  "license": "MIT",
+  "dependencies": {
+    "@decidio/sdk": "0.27.0"
+  }
+}

@@ -2,7 +2,7 @@
   "name": "decidio",
   "owner": { "name": "OmniTwin Technologies Inc.", "url": "https://decidioai.com" },
   "metadata": {
-    "description": "Decidio for Claude: the organization's own decisions, approvals and policies, checked whenever they could change the answer (decidio), and a person's approval before Claude Code runs a destructive command (decidio-approvals, which brings decidio with it)."
+    "description": "Decidio for Claude: the organization's own decisions, approvals and policies, checked whenever they could change the answer (decidio), and a person's approval before Claude Code runs a destructive command (decidio-approvals)."
   },
   "plugins": [
     {
@@ -18,8 +18,8 @@
     {
       "name": "decidio-approvals",
       "source": "./plugins/decidio-approvals",
-      "description": "A person approves Claude Code's destructive shell commands before they run - rm -rf, git push --force, DROP TABLE, terraform apply, kubectl delete, npm publish, curl | sh. Every session opens with one line saying it is on and who approves; everything else runs as before. Each approval is a sealed, verifiable Authority Receipt for that exact command. Installs the decidio plugin with it.",
-      "version": "0.15.8",
+      "description": "A person approves Claude Code's destructive shell commands before they run - rm -rf, git push --force, DROP TABLE, terraform apply, kubectl delete, npm publish, curl | sh. It also asks before another connector's MCP tool whose name says it deletes, overwrites, moves, publishes, pushes or runs a command, script or SQL query. Every session opens with one line saying it is on and who approves; everything else runs as before. Each approval is a sealed, verifiable Authority Receipt for that exact command.",
+      "version": "0.16.0",
       "author": { "name": "OmniTwin Technologies Inc.", "url": "https://decidioai.com" },
       "homepage": "https://decidioai.com",
       "license": "MIT",

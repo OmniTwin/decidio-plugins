@@ -1,56 +1,130 @@
 # Decidio approvals
 
 A person approves Claude Code's destructive shell commands before they run: deleting files (`rm -rf`), force-pushing,
-dropping tables, `terraform apply`, `kubectl delete`, publishing a package, `curl | sh`, and any edit that would turn
-Decidio's own check off. The approver answers on their phone, Slack, Teams or the web, and each approval is a sealed,
+dropping tables, `terraform apply`, `kubectl delete`, publishing a package, `curl | sh`, another connector's MCP tool whose
+name says it deletes, overwrites, publishes or runs commands, and any edit that would turn Decidio's own check off. The approver answers on their phone, Slack, Teams or the web, and each approval is a sealed,
 verifiable Authority Receipt for that exact command. Everything else runs as before. The plugin also sets up Decidio
 deploy approvals in a GitHub repository (a person approves each deploy before it runs).
 
-Installing it installs the `decidio` plugin too (the Decidio connector and the skill that checks your organization's
-decisions), which it depends on.
+It works on its own. The `decidio` plugin (the Decidio connector and the skill that checks your organization's decisions) is a
+separate install, if you want it too.
 
 ## Where it runs
 
 - **Claude Code**, on the computer where the plugin is installed (`claude plugin install` keeps it on that computer).
 - **Cowork, in the Claude app**, when the plugin is on the person's Claude account (added by the person, or by an
   organization's admin for everyone). It works there as on a laptop: the first risky command connects that Cowork machine
-  to Decidio once - through the Decidio connector's `connect_device`, or a link the workspace owner allows - and after that
+  to Decidio once - through this plugin's `connect_device`, or a link the workspace owner allows - and after that
   each risky command waits for a person's approval on their phone, Slack, Teams or the web.
+
+## What it installs
+
+- **Decidio's SDK, pinned.** The plugin's `package.json` pins `@decidio/sdk@0.27.0`, and its `package-lock.json` holds the
+  sha512 checksum of each package npm serves for it. Claude Code installs them from npm into the plugin's own folder when you
+  install the plugin, checked against those checksums and with no install scripts run. The plugin's own hooks download nothing
+  else. Two things you choose do, both described below: turning a repository on (each computer that opens it installs the
+  same pinned packages once) and setting up deploy approvals, which runs `npx -y @decidio/sdk@0.27.0`: `github init` to write
+  the two workflow files (or Claude writes them from the skill's templates where `npx` isn't available), then, for the
+  lockdown, `github lockdown --dry-run` (it changes nothing) and `github lockdown --yes` only after your yes to its plan.
+  The plugin never downloads Decidio's code itself: if its files arrive without the installed SDK (a copy synced rather than
+  installed from a marketplace), its hooks do nothing, except in a project that has Decidio turned on, where they refuse the
+  commands they check until the plugin is installed from a marketplace.
+- **A connection to Decidio** (`.mcp.json`): `https://mcp.decidioai.com/mcp/coding`, which serves the four tools below. You
+  sign in to Decidio the first time one is used.
 
 ## What runs on your computer
 
-Every hook runs `node ${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs <event>`. That small script enters the project folder
-and runs the pinned release of Decidio's SDK, `npx -y @decidio/sdk@0.26.1 hook <event>`. It needs Node 20.6+ and npm, and
-**Claude Code 2.1.295 or later**: an older Claude Code lets a command through when a hook can't answer, and can't run these
-hooks (`npx @decidio/sdk connect` checks your version and says so). After the first MCP call to a server that Decidio's hook didn't read, a
-one-time line in the session says so (once per server per session; see "MCP tool calls" in the SDK's README).
+Every hook runs `node ${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs <event>`. That small script enters the project folder and
+runs the pinned SDK the plugin installed (`node_modules/@decidio/sdk/dist/cli.js hook <event>`), with Node itself and no shell.
+It needs Node 20.6+, and **Claude Code 2.1.295 or later**: an older Claude Code lets a command through when a hook can't answer.
+After the first MCP call to a server that Decidio's hook didn't read, a one-time line in the session says so (once per server
+per session; see "MCP tool calls" in the SDK's README). When a repository's own `.claude/settings.json` already runs Decidio's
+hooks (below), the plugin's hooks stand aside there, so no command is asked about twice.
 
 - **Before and after each Bash or PowerShell call** (and a Write, Edit or MultiEdit on Claude Code's settings files or
   this plugin's files): asks Decidio whether the command needs a person's approval, then records that it ran. If the
   check can't answer, the command is blocked.
+- **Before and after another connector's MCP tool whose name says it deletes, drops, overwrites, moves, publishes, pushes,
+  or runs a command, script or SQL query** (for example `delete_file`, `execute_sql` or `run_command`): the same check as for
+  a shell command, so a person approves it first where your team's rules say so. If the check can't answer, the call is blocked.
 - **When a session starts** (and after `/clear` or a compaction): shows you one line saying approvals are on and who
-  approves. Claude is given this text and, if you are signed in to Decidio on this computer (`npx @decidio/sdk login`),
-  your Decidio context (your units, your context packs and the always-on decisions, as the connector's
-  `get_company_context` answers it):
+  approves. Claude is given this text, and nothing else:
 
   > Decidio's hook asks a person before destructive commands and tool calls in this project. When it refuses one, tell the user
   > what its message says (who must approve, the link that connects this computer, or the request to hand Decidio's
   > guard_request tool) and follow it; never work around it. Mention Decidio only when it stops a command or the user
   > asks about it.
 
+- **When a person approves a command** (or you pause the guard): Decidio's hook steps aside and Claude Code's own permission
+  check decides as usual. In auto mode the command runs; where your permission mode or rules would have Claude Code ask you,
+  it still asks, and a deny rule still refuses. Decidio never answers for Claude Code's own check.
+- **When you send a prompt**: keeps it on this computer for the approval card (below) - the session's last two prompts, in the
+  plugin's data folder, readable only by you and removed when a later session starts once a day old; a prompt Claude Code
+  says you didn't type (a scheduled task, a background agent reporting back) isn't kept. Nothing is sent then.
 - **When you send a prompt that mentions Decidio**: answers your own `decidio pause`, `decidio start`, `decidio status`,
   `decidio check` and `decidio help`. Other prompts start nothing. `decidio pause` sends a pause request: the guard stays on until it
   is confirmed - by you in Slack, Teams or the Decidio phone app if you approve your own computer's commands, otherwise by whoever
   approves them.
 
+## What it sends and reads
+
+- **For each command that needs an approval**, to Decidio and the person who approves: the command (values that look like
+  secrets, such as tokens, passwords and keys, are masked), the folder it runs in, the tool, Claude Code's permission mode,
+  the repository's name, branch and short commit, and your latest prompt (with the one before it when the latest is under 40
+  characters; masked the same way, at most 1,000 characters each), so the approver sees what was asked. The session's first
+  line says so. Set `DECIDIO_HOOK_SHARE_PROMPT=0` to leave the prompts out. For another connector's tool checked as above, the tool's name and
+  its arguments.
+- **At session start, on a connected computer**: this install's version, a SHA-256 of its code and how it is installed
+  (nothing of yours), so Decidio can tell the workspace owner if a locked computer's lock is removed or its code edited; and
+  it reads your team's own rules for which commands ask.
+- **On a computer an administrator locked to Decidio**: commands that ran while Decidio couldn't be reached are logged on the
+  computer and filed with Decidio at the next session start.
+- **It reads** the prompts it kept (never the session's transcript), git's name for the repository, branch and commit, and this
+  computer's Decidio connection (set up by `npx @decidio/sdk@0.27.0 connect`), or `DECIDIO_API_TOKEN` from
+  your shell or the project's `.env`.
+
+## Its tools
+
+- `guard_request` **asks a person** to approve a command Decidio's hook refused with a request code (in a cloud session),
+  and returns a one-use grant once they approve.
+- `guard_pause` **asks a person** to confirm pausing the guard for one session, and returns the pause once they do.
+- `connect_device` **connects a computer** to your Decidio workspace, from the code Decidio's hook showed on it, and returns a
+  one-time ticket. With this plugin, its skill finishes the connection; on a computer without it, the person runs
+  `npx @decidio/sdk@0.27.0 connect --ticket <ticket>` there.
+- `enable_guard` returns what turning approvals on for a repository needs: the workspace's key for the hook line, who
+  approves, and the steps to check it works.
+
+## Turning it on for a repository ("Enable Decidio")
+
+Ask Claude to enable Decidio. With your approval it changes your repository, and nothing else:
+
+- It writes `.claude/decidio/launch.mjs` (this plugin's launcher), `.claude/decidio/package.json` and
+  `.claude/decidio/package-lock.json` (the same pin and checksums), and adds Decidio's hooks to `.claude/settings.json`.
+  Claude Code shows you one approval dialog for the settings change, saying what it does; if you deny it, nothing is changed.
+  If `.claude/decidio/launch.mjs` is missing or isn't this release's launcher, Decidio asks a person to approve the change
+  instead, as it does for removing its hooks.
+- Then it runs `git status --short -- .claude` to show you what changed.
+- It commits those files only on a branch other than your default branch (on the default branch, only if you ask), and never
+  pushes on its own.
+- Once committed, every session that opens the repository runs Decidio's hooks, with or without this plugin - a cloud
+  session, and each teammate's clone. The first time a computer runs them, the launcher downloads the same pinned packages
+  from npm into that person's cache folder (`~/.cache/decidio/sdk`, or `%LOCALAPPDATA%\decidio\sdk` on Windows), checked
+  against the checksums in `.claude/decidio/package-lock.json` (npm refuses a package whose checksum differs, and nothing
+  runs), and the session says so once.
+
+To turn it off: remove Decidio's hooks from `.claude/settings.json` and the `.claude/decidio/` folder (Decidio asks a person
+before a change that removes its hooks), turn coding agents off in Decidio (Settings → Coding agents), or pause it for one
+session by typing `decidio pause`. Uninstalling the plugin removes its own hooks and tools. Claude can't disable or uninstall
+the plugin, or edit its files or Claude Code's settings to switch it off, without a person's approval; you can, yourself, in
+`/plugin`.
+
 ## Setup
 
 1. Add the plugin from the Decidio marketplace, `OmniTwin/decidio-plugins` (a listing in Claude's plugin directory is coming).
-   It brings the `decidio` plugin with it.
    - **In Claude Code:** `/plugin marketplace add OmniTwin/decidio-plugins`, then `claude plugin install decidio-approvals@decidio`.
    - **In the Claude app** (for Cowork): Customize › Plugins › Add › Add marketplace, enter `OmniTwin/decidio-plugins`, then
      add `decidio-approvals`.
 2. The first destructive command shows a link: the workspace owner opens it, checks the code and taps Allow, once for
-   every project on this computer. Or run `npx @decidio/sdk connect` yourself.
+   every project on this computer. Or run `npx @decidio/sdk@0.27.0 connect` yourself.
 
 Privacy: https://decidioai.com/privacy/product - License: MIT - Publisher: OmniTwin Technologies Inc.
