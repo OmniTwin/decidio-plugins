@@ -5,7 +5,10 @@
 // `node ${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs <event>` in exec form, so no hook command holds a shell variable, a command
 // substitution or an inline program, and Windows runs the same line as macOS and Linux. Claude Code installs the plugin's
 // package.json dependency (the pinned @decidio/sdk, checked against the sha512 in package-lock.json) into the plugin's own
-// node_modules when the plugin is installed; this file runs that copy. Nothing is downloaded here.
+// node_modules when the plugin is installed; this file runs that copy. Nothing is downloaded here. A plugin whose files arrived without
+// that copy (one added in claude.ai and synced to a cloud session) runs no SDK: it stands aside, except that a write turning Decidio on
+// for the project is put to the person in Claude Code's own dialog (turnOnWrite), and where the project already has Decidio on it fails
+// closed.
 // When the project's .claude/settings.json already runs Decidio's hooks itself (the committed launcher below), the plugin stands
 // aside: it exits 0 and prints nothing, so one command is never asked about twice (the second claim of one approval would be
 // refused).
@@ -37,11 +40,11 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.27.0";
+const SDK = "@decidio/sdk@0.27.1";
 const SDK_VERSION = SDK.slice(SDK.lastIndexOf("@") + 1);
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
 // The words the committed pretool line may add after its event: an unconnected computer is told once, and the workspace's key.
@@ -89,6 +92,29 @@ function projectHasDecidio() {
   try { if (/^\s*(?:export\s+)?DECIDIO_[A-Z_]+\s*=/m.test(readFileSync(join(dir, ".env"), "utf8"))) return true; } catch { /* no .env */ }
   return false;
 }
+
+/** The plugin without its SDK, where the project doesn't have Decidio on: is this pretool call a write that would turn Decidio on here -
+ *  Claude's Write, Edit or MultiEdit of a file in the project's .claude/decidio/, or of its .claude/settings.json or
+ *  .claude/settings.local.json with text that names the committed launcher (.claude/decidio/launch.mjs)? Every Bash and MCP call reaches
+ *  this pretool too, so the tool and the path are read from the call itself; a write elsewhere (~/.claude) isn't the repository's.
+ *  Read defensively: anything unreadable is "no" (the plugin then stands aside, as it does for every other call). */
+function turnOnWrite(input) {
+  try {
+    const o = JSON.parse(input.toString("utf8"));
+    if (!o || typeof o !== "object" || !["Write", "Edit", "MultiEdit"].includes(o.tool_name)) return false;
+    const t = o.tool_input;
+    if (!t || typeof t !== "object" || typeof t.file_path !== "string" || !t.file_path) return false;
+    const project = process.cwd();   // the project folder: entered above
+    const rel = relative(project, resolve(typeof o.cwd === "string" && o.cwd ? o.cwd : project, t.file_path)).split(sep).join("/");
+    if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) return false;
+    if (/^\.claude\/decidio\/./i.test(rel)) return true;
+    if (!/^\.claude\/settings(?:\.local)?\.json$/i.test(rel)) return false;
+    const text = [t.content, t.new_string, ...(Array.isArray(t.edits) ? t.edits.map((e) => e && e.new_string) : [])].filter((x) => typeof x === "string").join("\n");
+    return /\.claude[\\/]+decidio[\\/]+launch\.mjs/i.test(text);
+  } catch { return false; }
+}
+/** What the person is asked in Claude Code's own dialog before such a write: the SDK's own words for it (GUARD_TURN_ON_ASK). */
+const TURN_ON_ASK = "This turns on Decidio approvals for this repository: Decidio's hooks are added to .claude/settings.json (with its launcher in .claude/decidio/), so destructive commands here wait for a person's approval, for everyone who opens this repository once it's committed.";
 
 if (event === "notice") {
 const require = createRequire(import.meta.url);
@@ -317,8 +343,16 @@ async function main() {
     const root = join(HERE, "..");
     if (!ready(root)) {
       // The plugin's files arrived without its installed SDK (a copy that was synced, not installed by Claude Code's plugin installer).
-      // The plugin never downloads anything itself: where the project has Decidio on, it fails closed; elsewhere it stands aside.
-      if (!projectHasDecidio()) process.exit(0);
+      // The plugin never downloads anything itself: where the project has Decidio on, it fails closed; elsewhere it stands aside -
+      // except that a write turning Decidio on here (the plugin's "Enable Decidio") is put to the person in Claude Code's own dialog,
+      // as the SDK does once installed, so nothing changes the repository's settings without their yes.
+      if (!projectHasDecidio()) {
+        if (PRETOOL && turnOnWrite(await readAll())) {
+          answered = true;
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: TURN_ON_ASK } }) + "\n");
+        }
+        process.exit(0);
+      }
       const why = "Decidio's SDK isn't installed with the decidio-approvals plugin, and this project has Decidio turned on - install the plugin from a plugin marketplace (Claude Code's plugin installer adds its SDK); until then, Decidio's hook refuses the commands it checks here";
       if (event === "session") { process.stdout.write(JSON.stringify({ systemMessage: `Decidio: ${why}.` }) + "\n"); process.exit(0); }
       fail(why);

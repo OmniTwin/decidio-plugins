@@ -1,9 +1,16 @@
 # Decidio approvals
 
-A person approves Claude Code's destructive shell commands before they run: deleting files (`rm -rf`), force-pushing,
-dropping tables, `terraform apply`, `kubectl delete`, publishing a package, `curl | sh`, another connector's MCP tool whose
-name says it deletes, overwrites, publishes or runs commands, and any edit that would turn Decidio's own check off. The approver answers on their phone, Slack, Teams or the web, and each approval is a sealed,
-verifiable Authority Receipt for that exact command. Everything else runs as before. The plugin also sets up Decidio
+Run Claude Code in auto mode with confidence: everything runs, except the destructive commands that wait for a person's
+approval. Where Claude Code's own rules can only block a command, Decidio asks a person:
+
+- each approval is a sealed, verifiable Authority Receipt for that exact command;
+- your workspace chooses who approves, including a second person, and on Team and Enterprise can add its own commands that
+  must wait (on connected computers);
+- approvals arrive on the phone, in Slack, in Teams or on the web.
+
+Out of the box it holds deleting files (`rm -rf`), force-pushing, dropping tables, `terraform apply`, `kubectl delete`,
+publishing a package, `curl | sh`, another connector's MCP tool whose name says it deletes, overwrites, publishes or runs
+commands, and any edit that would turn Decidio's own check off. Everything else runs as before. The plugin also sets up Decidio
 deploy approvals in a GitHub repository (a person approves each deploy before it runs).
 
 It works on its own. The `decidio` plugin (the Decidio connector and the skill that checks your organization's decisions) is a
@@ -19,11 +26,11 @@ separate install, if you want it too.
 
 ## What it installs
 
-- **Decidio's SDK, pinned.** The plugin's `package.json` pins `@decidio/sdk@0.27.0`, and its `package-lock.json` holds the
+- **Decidio's SDK, pinned.** The plugin's `package.json` pins `@decidio/sdk@0.27.1`, and its `package-lock.json` holds the
   sha512 checksum of each package npm serves for it. Claude Code installs them from npm into the plugin's own folder when you
   install the plugin, checked against those checksums and with no install scripts run. The plugin's own hooks download nothing
   else. Two things you choose do, both described below: turning a repository on (each computer that opens it installs the
-  same pinned packages once) and setting up deploy approvals, which runs `npx -y @decidio/sdk@0.27.0`: `github init` to write
+  same pinned packages once) and setting up deploy approvals, which runs `npx -y @decidio/sdk@0.27.1`: `github init` to write
   the two workflow files (or Claude writes them from the skill's templates where `npx` isn't available), then, for the
   lockdown, `github lockdown --dry-run` (it changes nothing) and `github lockdown --yes` only after your yes to its plan.
   The plugin never downloads Decidio's code itself: if its files arrive without the installed SDK (a copy synced rather than
@@ -80,7 +87,7 @@ hooks (below), the plugin's hooks stand aside there, so no command is asked abou
 - **On a computer an administrator locked to Decidio**: commands that ran while Decidio couldn't be reached are logged on the
   computer and filed with Decidio at the next session start.
 - **It reads** the prompts it kept (never the session's transcript), git's name for the repository, branch and commit, and this
-  computer's Decidio connection (set up by `npx @decidio/sdk@0.27.0 connect`), or `DECIDIO_API_TOKEN` from
+  computer's Decidio connection (set up by `npx @decidio/sdk@0.27.1 connect`), or `DECIDIO_API_TOKEN` from
   your shell or the project's `.env`.
 
 ## Its tools
@@ -90,7 +97,7 @@ hooks (below), the plugin's hooks stand aside there, so no command is asked abou
 - `guard_pause` **asks a person** to confirm pausing the guard for one session, and returns the pause once they do.
 - `connect_device` **connects a computer** to your Decidio workspace, from the code Decidio's hook showed on it, and returns a
   one-time ticket. With this plugin, its skill finishes the connection; on a computer without it, the person runs
-  `npx @decidio/sdk@0.27.0 connect --ticket <ticket>` there.
+  `npx @decidio/sdk@0.27.1 connect --ticket <ticket>` there.
 - `enable_guard` returns what turning approvals on for a repository needs: the workspace's key for the hook line, who
   approves, and the steps to check it works.
 
@@ -125,6 +132,6 @@ the plugin, or edit its files or Claude Code's settings to switch it off, withou
    - **In the Claude app** (for Cowork): Customize › Plugins › Add › Add marketplace, enter `OmniTwin/decidio-plugins`, then
      add `decidio-approvals`.
 2. The first destructive command shows a link: the workspace owner opens it, checks the code and taps Allow, once for
-   every project on this computer. Or run `npx @decidio/sdk@0.27.0 connect` yourself.
+   every project on this computer. Or run `npx @decidio/sdk@0.27.1 connect` yourself.
 
 Privacy: https://decidioai.com/privacy/product - License: MIT - Publisher: OmniTwin Technologies Inc.

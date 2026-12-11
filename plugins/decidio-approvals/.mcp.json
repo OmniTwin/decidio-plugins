@@ -1,9 +1,8 @@
 {
   "mcpServers": {
-    "decidio": {
+    "decidio-coding": {
       "type": "http",
-      "url": "https://mcp.decidioai.com/mcp/coding",
-      "headers": { "X-Decidio-Client": "claude-plugin" }
+      "url": "https://mcp.decidioai.com/mcp/coding"
     }
   }
 }

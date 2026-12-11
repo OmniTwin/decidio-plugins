@@ -1,7 +1,7 @@
 {
   "name": "decidio-approvals",
-  "version": "0.16.0",
-  "description": "A person approves Claude Code's destructive shell commands before they run - rm -rf, git push --force, DROP TABLE, terraform apply, kubectl delete, npm publish, curl | sh. It also asks before another connector's MCP tool whose name says it deletes, overwrites, moves, publishes, pushes or runs a command, script or SQL query. Each approval is a sealed, verifiable Authority Receipt for that exact command. Also sets up Decidio deploy approvals in a GitHub repository: a person approves each deploy before it runs. Its Decidio tools ask a person to approve a refused command, pause the guard for a session, connect a computer and turn approvals on for a repository.",
+  "version": "0.16.1",
+  "description": "Run Claude Code in auto mode with confidence: everything runs, except the destructive commands that wait for a person's approval. Where Claude Code's own rules can only block a command, Decidio asks a person: each approval is a sealed, verifiable Authority Receipt for that exact command; your workspace chooses who approves, including a second person, and on Team and Enterprise can add its own commands that must wait (on connected computers); approvals arrive on the phone, in Slack, in Teams or on the web. Out of the box it holds rm -rf, git push --force, DROP TABLE, terraform apply, kubectl delete, npm publish and curl | sh, and another connector's MCP tool whose name says it deletes, overwrites, moves, publishes, pushes or runs a command, script or SQL query. Also sets up Decidio deploy approvals in a GitHub repository: a person approves each deploy before it runs. Its Decidio tools ask a person to approve a refused command, pause the guard for a session, connect a computer and turn approvals on for a repository.",
   "author": {
     "name": "OmniTwin Technologies Inc.",
     "url": "https://decidioai.com"
