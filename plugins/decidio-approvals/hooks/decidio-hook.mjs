@@ -11,7 +11,8 @@
 // closed.
 // When the project's .claude/settings.json already runs Decidio's hooks itself (the committed launcher below), the plugin stands
 // aside: it exits 0 and prints nothing, so one command is never asked about twice (the second claim of one approval would be
-// refused).
+// refused). The one exception is the session that turned Decidio on (HANDOVER below): until Claude Code itself has run the
+// committed launcher there, the plugin runs it, and each call is claimed once, so it is checked once.
 //
 // AS THE COMMITTED LAUNCHER (copied by "Enable Decidio" to <repository>/.claude/decidio/launch.mjs, with the plugin's package.json
 // and package-lock.json beside it): the repository's own hook lines run `node "$CLAUDE_PROJECT_DIR/.claude/decidio/launch.mjs" <event>`,
@@ -35,10 +36,10 @@
 //      else, or runs past 140 s, the launcher prints a deny itself. DECIDIO_HOOK_STARTED_AT tells the SDK when this began.
 //   5. For `notice`: the one-time line to the person after an MCP call Decidio didn't check, answered here in this process
 //      (the SDK's own notice line, verbatim). It never errors: any surprise is silence and exit 0.
-// Two commands that aren't hooks: `enable --policy=<key>` (the plugin only: "Enable Decidio" in one command, after Claude Code's dialog;
+// Two commands that aren't hooks: `enable --policy='<key>'` (the plugin only: "Enable Decidio" in one command, after Claude Code's dialog;
 // see ENABLE below) and `warm` (the committed launcher only: the one-time download, started by enable, with no hook waiting on it).
 // The release pin moves with the SDK: every release sets SDK below, and package.json's pin, to the SDK's version.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -46,7 +47,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.27.2";
+const SDK = "@decidio/sdk@0.27.3";
 const SDK_VERSION = SDK.slice(SDK.lastIndexOf("@") + 1);
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
 // The words the committed pretool line may add after its event: an unconnected computer is told once, and the workspace's key.
@@ -63,29 +64,78 @@ const event = process.argv[2];
  *  never switches the plugin off. Read defensively: an unreadable or invalid file means "don't stand aside". */
 const COMMITTED_PRETOOL = /^node "\$CLAUDE_PROJECT_DIR\/\.claude\/decidio\/launch\.mjs" pretool( --unconnected=tell)?( --policy=[A-Za-z0-9_-]{20,64})?$/;
 function projectRunsDecidio() {
+  return committedPretoolLine() !== null;
+}
+/** The project's committed pretool line, exactly as projectRunsDecidio counts it, or null. */
+function committedPretoolLine() {
   try {
     const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
     const doc = JSON.parse(readFileSync(join(dir, ".claude", "settings.json"), "utf8"));
     const groups = doc && typeof doc === "object" && !Array.isArray(doc) && doc.hooks && typeof doc.hooks === "object" ? doc.hooks.PreToolUse : null;
-    if (!Array.isArray(groups)) return false;
+    if (!Array.isArray(groups)) return null;
     const launcherThere = existsSync(join(dir, ".claude", "decidio", "launch.mjs"));
     for (const g of groups) {
       if (!g || typeof g.matcher !== "string" || !g.matcher.split("|").includes("Bash") || !Array.isArray(g.hooks)) continue;
       for (const h of g.hooks) {
         if (!h || h.type !== "command" || typeof h.command !== "string" || h.onFailure !== "block" || h.async === true || h.args !== undefined || h.if !== undefined) continue;
-        if (launcherThere && COMMITTED_PRETOOL.test(h.command)) return true;
+        if (launcherThere && COMMITTED_PRETOOL.test(h.command)) return h.command;
       }
     }
   } catch { /* unreadable or not JSON: the plugin keeps running */ }
-  return false;
+  return null;
 }
-// ENABLE (the plugin only; not a hook): `node "${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs" enable --policy=<key>`, run by Claude from
-// the repository's top folder after Claude Code's own dialog (the plugin's pretool answers `ask` for exactly this line, enableCall
-// below). It copies this launcher, package.json and package-lock.json to .claude/decidio/ and adds Decidio's hooks - the plugin's own
-// hooks.json, each line through .claude/decidio/launch.mjs, the pretool keyed - to .claude/settings.json, keeping every other setting
-// and hook. It changes nothing, and says why, when the key isn't a key, the folder isn't a repository's top, the settings file isn't a
-// JSON object, Decidio's hooks are already there or Decidio is on here by other configuration, or a file already in .claude/decidio/
-// differs. Then it starts the committed launcher's one-time download in the background (`warm`), so no hook waits on it.
+
+/** The per-user cache folder: the committed launcher installs into it, and both roles keep the hand-over's markers in it. */
+function cacheBase() {
+  const home = homedir();
+  if (process.platform === "win32") return process.env.LOCALAPPDATA || join(home, "AppData", "Local");
+  return process.env.XDG_CACHE_HOME || join(home, ".cache");
+}
+const sha40 = (text) => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 40);
+// THE HAND-OVER. Claude Code may load a repository's committed hooks only some calls after "Enable Decidio" wrote them, and the
+// plugin stands aside as soon as the settings name them. So, in the session that turned Decidio on, the plugin runs the committed
+// launcher itself until Claude Code has run it once (the `ran` marker), and both claim each call before checking it: the second
+// claimant of one call says nothing. Markers live in <cache>/decidio/sessions/<sha256 of the session id>/, one per project.
+/** This session's marker paths for the project folder `top`, or null when either can't be named. */
+function sessionPaths(sessionId, top) {
+  if (typeof sessionId !== "string" || !sessionId) return null;
+  let real;
+  try { real = realpathSync.native(top); } catch { return null; }
+  const dir = join(cacheBase(), "decidio", "sessions", sha40(sessionId));
+  const tag = sha40(real);
+  return { dir, enabled: join(dir, `enabled-${tag}`), ran: join(dir, `ran-${tag}`) };
+}
+/** Claim one call: true when this process claimed it, or a claim couldn't be written (then it is checked: a double ask, never a
+ *  skipped check); false only when another process claimed it first. */
+function claim(dir, name) {
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(join(dir, name), "", { flag: "wx", mode: 0o600 }); return true; }
+  catch (e) {
+    if (e?.code !== "EEXIST") return true;
+    // the two claimants of one call start within milliseconds: a claim file older than ten seconds is no one's claim of this call
+    try { return Date.now() - statSync(join(dir, name)).mtimeMs >= 10_000; } catch { return true; }
+  }
+}
+/** The name a call is claimed under: the tool call's id for pretool and posttool; for prompt (which has no id) the prompt in a
+ *  five-second window, the window before it counting while its claim is under three seconds old (two hooks for one prompt start
+ *  within milliseconds; the same prompt typed again later is a new claim). null: nothing to claim by. */
+function claimName(ev, o, dir) {
+  if (ev === "pretool" || ev === "posttool") return typeof o.tool_use_id === "string" && o.tool_use_id ? `${ev}-${sha40(o.tool_use_id)}` : null;
+  if (ev !== "prompt" || typeof o.prompt !== "string") return null;
+  const now = Date.now(), win = Math.floor(now / 5000), base = `prompt-${sha40(o.prompt)}`;
+  try { if (now - statSync(join(dir, `${base}-${win - 1}`)).mtimeMs < 3000) return `${base}-${win - 1}`; } catch { /* no claim in the window before */ }
+  return `${base}-${win}`;
+}
+// ENABLE (the plugin only; not a hook): `node "${CLAUDE_PLUGIN_ROOT}/hooks/decidio-hook.mjs" enable --policy='<key>'`, run by Claude
+// from the repository's top folder after Claude Code's own dialog (the plugin's pretool answers `ask` for exactly this line, enableCall
+// below, and the dialog says what it will do with git: enablePlan). It copies this launcher, package.json and package-lock.json to
+// .claude/decidio/ and adds Decidio's hooks - the plugin's own hooks.json, each line through .claude/decidio/launch.mjs, the pretool
+// keyed - to .claude/settings.json, keeping every other setting and hook. It changes nothing, and says why, when the key isn't a key,
+// the folder isn't a repository's top, the settings file isn't a JSON object, Decidio's hooks are already there or Decidio is on here
+// by other configuration, a file already in .claude/decidio/ differs, or (where it would commit) git has other changes staged, the
+// settings file has changes that aren't committed, or a merge, rebase, cherry-pick or revert is in progress. Then it starts the
+// committed launcher's one-time download in the background (`warm`), so no hook waits on it. On a branch other than the default
+// branch it commits the four files, and only them, as "Turn on Decidio approvals", and pushes the branch to origin; on the default
+// branch, or where it can't tell the default, it commits nothing. A commit or push that fails is said; the files stay written.
 const POLICY_KEY = /^[A-Za-z0-9_-]{20,64}$/;
 const COMMITTED_CMD = 'node "$CLAUDE_PROJECT_DIR/.claude/decidio/launch.mjs" ';
 /** The repository's hook set, from this plugin's hooks.json: every event, matcher, if, timeout, onFailure and statusMessage, each line
@@ -100,12 +150,87 @@ function committedHooks(key) {
     return o;
   }) }))]));
 }
+/** The files enable writes and commits, as git names them from the repository's top (the SDK's SETUP_COMMIT_FILES). */
+const SETUP_FILES = [".claude/settings.json", ".claude/decidio/launch.mjs", ".claude/decidio/package.json", ".claude/decidio/package-lock.json"];
+const SETUP_MESSAGE = "Turn on Decidio approvals";
+/** git in `top`, with no shell, no prompt for a password and no fsmonitor program: { code (null: git didn't run or timed out), out, err }. */
+function git(top, args, ms = 5000) {
+  const r = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: top, encoding: "utf8", timeout: ms, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  return { code: r.error || r.status === null ? null : r.status, out: String(r.stdout ?? "").trim(), err: String(r.stderr ?? "").trim() };
+}
+/** git's last line of complaint, as plain text of at most 200 characters. */
+const gitSays = (r) => ([...(r.err || r.out).split("\n").map((l) => l.trim()).filter(Boolean)].pop() ?? (r.code === null ? "git didn't run or didn't finish" : `exit ${r.code}`)).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 200);
+/** What enable will do with git in `top` - read only, the same answer for the dialog and for the run: { commit: true, push, branch },
+ *  { commit: false, why } (the files are written, nothing committed), or { refuse } (nothing is changed). */
+function enablePlan(top) {
+  const head = git(top, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  if (head.code === null) return { commit: false, why: "git can't be run here" };
+  if (head.code !== 0 || !head.out) return { commit: false, why: "this checkout isn't on a branch" };
+  const branch = head.out;
+  const def = git(top, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]);
+  let dflt = def.code === 0 && def.out.startsWith("origin/") ? def.out.slice("origin/".length) : null;
+  if (!dflt) {   // a clone made by init and fetch has no origin/HEAD: ask origin (the push needs it anyway)
+    const ls = git(top, ["ls-remote", "--symref", "origin", "HEAD"], 10_000);
+    dflt = ls.code === 0 ? (/^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(ls.out)?.[1] ?? null) : null;
+  }
+  if (!dflt) return { commit: false, why: `git here can't tell the default branch, so "${branch}" might be it` };
+  if (dflt === branch) return { commit: false, why: `"${branch}" is the default branch` };
+  const ignored = git(top, ["check-ignore", "--", ...SETUP_FILES]);   // exit 1: none of them is ignored
+  if (ignored.code !== 1) return { commit: false, why: ignored.code === 0 ? `git ignores ${ignored.out.split("\n")[0]} here` : "git can't say whether it ignores those files here" };
+  const gd = git(top, ["rev-parse", "--absolute-git-dir"]);
+  if (gd.code !== 0 || !gd.out) return { refuse: "git's folder can't be read" };
+  if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].some((f) => existsSync(join(gd.out, f)))) return { refuse: "a merge, rebase, cherry-pick or revert is in progress here" };
+  const staged = git(top, ["diff", "--cached", "--quiet", "--no-ext-diff"]);
+  if (staged.code !== 0) return { refuse: staged.code === 1 ? "other changes are already staged (enable commits only its own files: commit or unstage them first)" : "git can't say what is staged" };
+  const st = git(top, ["status", "--porcelain", "--", SETUP_FILES[0]]);
+  if (st.code !== 0 || st.out) return { commit: false, why: ".claude/settings.json already had changes that weren't committed, and they aren't Decidio's to commit" };
+  const push = git(top, ["remote", "get-url", "origin"]).code === 0;
+  // a push sends every commit of the branch that origin doesn't have: the dialog counts the earlier ones
+  const earlier = push ? git(top, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"]) : null;
+  const ahead = earlier && earlier.code === 0 && /^\d+$/.test(earlier.out) ? Number(earlier.out) : earlier ? null : 0;
+  if (ahead === null) return { commit: false, why: "git can't say which commits of this branch origin already has" };
+  return { commit: true, push, branch, ahead };
+}
+/** The record that Claude Code's dialog asked for this enable line, here: <cache>/decidio/enable/<sha256 of the folder>.json, holding
+ *  the key and the branch the dialog named. enable commits and pushes only when it finds one under ten minutes old for the same key and
+ *  branch (and removes it), so an enable line the dialog didn't ask about - another shape, or run in a terminal - commits nothing. */
+const enableAskedAt = (top) => { try { return join(cacheBase(), "decidio", "enable", `${sha40(realpathSync.native(top))}.json`); } catch { return null; } };
+function noteEnableAsked(top, key, plan) {
+  try { const f = enableAskedAt(top); if (!f) return; mkdirSync(dirname(f), { recursive: true, mode: 0o700 }); writeFileSync(f, JSON.stringify({ at: Date.now(), key, branch: plan.commit ? plan.branch : null }), { mode: 0o600 }); }
+  catch { /* no record: enable then commits nothing */ }
+}
+function takeEnableAsked(top, key, branch) {
+  const f = enableAskedAt(top);
+  if (!f) return false;
+  let o = null;
+  try { o = JSON.parse(readFileSync(f, "utf8")); } catch { return false; }
+  try { rmSync(f, { force: true }); } catch { /* used once anyway: it is ten minutes at most */ }
+  return !!o && o.key === key && o.branch === branch && typeof o.at === "number" && Date.now() - o.at >= 0 && Date.now() - o.at < 600_000;
+}
+/** Any other tool call here (Bash, PowerShell, Monitor, an MCP tool), after the dialog was shown, removes the record: a "no" (or an ask that reached no one) is followed by
+ *  another call, which the plugin's pretool sees before it runs, so the record never outlives it. */
+function dropEnableAsked(input) {
+  try {
+    const o = JSON.parse(input.toString("utf8"));
+    if (!o || enableCall(input)) return;
+    const f = enableAskedAt(process.cwd());
+    if (f && existsSync(f)) rmSync(f, { force: true });
+  } catch { /* not a call */ }
+}
+const INSTALL_NOTE = " It then installs Decidio's pinned SDK for .claude/decidio/ in the background (npm ci, checked against the lockfile).";
+/** The enable dialog's sentence about git, after TURN_ON_ASK. */
+function enableTail(plan) {
+  if (plan.refuse) return ` It will stop without changing anything: ${plan.refuse}.`;
+  if (!plan.commit) return ` Nothing is committed or pushed: ${plan.why}.${INSTALL_NOTE}`;
+  const with_ = !plan.ahead ? "" : ` with ${plan.ahead === 1 ? "1 earlier commit" : `${plan.ahead} earlier commits`} of this branch that origin doesn't have yet`;
+  return ` Then it commits ${SETUP_FILES.join(", ")}, and only them, to the branch "${plan.branch}" as "${SETUP_MESSAGE}"${plan.push ? `, and pushes "${plan.branch}" to origin${with_} (git push -u origin ${plan.branch})` : "; there is no remote named origin, so nothing is pushed"}.${INSTALL_NOTE}`;
+}
 /** A hook handler that is Decidio's: the committed launcher's line, or a `hook <event>` line naming Decidio. */
 const decidioHandler = (h) => !!h && typeof h.command === "string" && (/[\\/]\.claude[\\/]+decidio[\\/]+launch\.mjs/.test(h.command) || (/decidio/i.test(h.command) && /\bhook (?:pretool|posttool|session|prompt|notice)\b/.test(h.command)));
 function enableRepo(args) {
   const stop = (why) => { process.stderr.write(`Decidio: approvals were not turned on - ${why}. Nothing was changed.\n`); process.exit(1); };
   const key = /^--policy=(.*)$/.exec(args[0] ?? "")?.[1];
-  if (args.length !== 1 || key === undefined || !POLICY_KEY.test(key)) stop("the command takes exactly --policy=<the policyKey enable_guard returned>, 20 to 64 letters, digits, - or _");
+  if (args.length !== 1 || key === undefined || !POLICY_KEY.test(key)) stop("the command takes exactly --policy='<the policyKey enable_guard returned>', 20 to 64 letters, digits, - or _");
   const top = process.cwd();
   if (!existsSync(join(top, ".git"))) stop(`run it from the repository's top folder (${top} has no .git)`);
   if (projectHasDecidio()) stop("Decidio is already on in this repository (.claude/settings.json, .claude/settings.local.json or .env)");
@@ -136,6 +261,10 @@ function enableRepo(args) {
   }
   let hooks;
   try { hooks = committedHooks(key); } catch { stop("the plugin's hooks/hooks.json can't be read (reinstall the decidio-approvals plugin)"); }
+  let plan = enablePlan(top);
+  if (plan.refuse) stop(plan.refuse);
+  // what the dialog said: commit and push only when Claude Code's dialog asked for this line here, naming this branch
+  if (plan.commit && !takeEnableAsked(top, key, plan.branch)) plan = { commit: false, why: "Claude Code's dialog didn't ask about committing it here (run the command Decidio's skill gives, or commit the four files yourself)" };
   const merged = { ...doc, hooks: { ...(doc.hooks ?? {}) } };
   for (const [ev, groups] of Object.entries(hooks)) merged.hooks[ev] = [...(merged.hooks[ev] ?? []), ...groups];
   try {
@@ -148,31 +277,76 @@ function enableRepo(args) {
   // the first download, now and in the background (the committed launcher's own checks), so it never sits in front of a hook
   try { spawn(process.execPath, [join(top, ".claude", "decidio", "launch.mjs"), "warm"], { cwd: top, detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, CLAUDE_PROJECT_DIR: top } }).unref(); } catch { /* the first hook downloads it instead */ }
   const n = Object.values(hooks).reduce((s, g) => s + g.length, 0);
-  process.stdout.write(`Decidio approvals are on for this repository: ${n} hooks added to .claude/settings.json (every other setting kept), and .claude/decidio/launch.mjs, package.json and package-lock.json written. Decidio's code is being downloaded in the background for this computer's hooks.\n`);
+  let said = ` Nothing was committed or pushed: ${plan.why}. Other sessions and teammates get the hooks once these files are committed and reach the default branch.`;
+  if (plan.commit) {
+    // the four files only (a pathspec commit), with the person's own commit hooks; then the branch to origin, no shell, no password prompt
+    const add = git(top, ["add", "--", ...SETUP_FILES], 15_000);
+    const made = add.code === 0 ? git(top, ["commit", "-q", "-m", SETUP_MESSAGE, "--", ...SETUP_FILES], 40_000) : add;
+    if (made.code !== 0) said = ` They were not committed (git said: ${gitSays(made)})${add.code === 0 ? "; the four files are staged" : ""}.`;
+    else {
+      const sha = git(top, ["rev-parse", "--short", "HEAD"]).out;
+      said = ` Committed to "${plan.branch}"${sha ? ` as ${sha}` : ""} ("${SETUP_MESSAGE}").`;
+      if (!plan.push) said += " Not pushed: there is no remote named origin.";
+      else {
+        const pushed = git(top, ["push", "-u", "origin", plan.branch], 45_000);
+        said += pushed.code === 0 ? ` Pushed "${plan.branch}" to origin.` : ` The push failed (git said: ${gitSays(pushed)}), so the commit is on this computer only; push "${plan.branch}" when you can.`;
+      }
+      said += " Other sessions and teammates get the hooks once the branch reaches the default branch.";
+    }
+  }
+  process.stdout.write(`Decidio approvals are on for this repository: ${n} hooks added to .claude/settings.json (every other setting kept), and .claude/decidio/launch.mjs, package.json and package-lock.json written. Decidio's code is being downloaded in the background for this computer's hooks.${said}\n`);
   process.exit(0);
 }
 if (!COMMITTED && event === "enable") enableRepo(process.argv.slice(3));
-/** The plugin's pretool: is this call exactly the enable command for this project - `node "<this launcher>" enable --policy=<key>`, the
- *  launcher spelled as Node resolved it or as $CLAUDE_PLUGIN_ROOT gives it (and the same file by its real path), run from the project
- *  folder? Anything else, and anything unreadable, is "no" (the call then keeps its answer: the SDK's, or standing aside). */
+/** The plugin's pretool: is this call exactly the enable command for this project - `node "<this launcher>" enable --policy='<key>'`
+ *  (the skill's form; the key unquoted too, so that line is asked as well), the launcher spelled as Node resolved it or as
+ *  $CLAUDE_PLUGIN_ROOT gives it (and the same file by its real path), run from the project folder? The call when it is; null for
+ *  anything else and anything unreadable (the call then keeps its answer: the SDK's, or standing aside). */
 function enableCall(input) {
   try {
     const o = JSON.parse(input.toString("utf8"));
-    if (!o || typeof o !== "object" || o.tool_name !== "Bash" || !o.tool_input || typeof o.tool_input.command !== "string") return false;
-    const m = /^node "([^"$`!\r\n]+)" enable --policy=([A-Za-z0-9_-]{20,64})$/.exec(o.tool_input.command);
-    if (!m) return false;
+    if (!o || typeof o !== "object" || o.tool_name !== "Bash" || !o.tool_input || typeof o.tool_input.command !== "string") return null;
+    const m = /^node "([^"$`!\r\n]+)" enable --policy=(?:'[A-Za-z0-9_-]{20,64}'|[A-Za-z0-9_-]{20,64})$/.exec(o.tool_input.command);
+    if (!m) return null;
     // the path exactly as written - this file's own, or $CLAUDE_PLUGIN_ROOT's spelling of it (the skill's text, substituted) - and the
     // same file by its real path
     const own = fileURLToPath(import.meta.url), root = process.env.CLAUDE_PLUGIN_ROOT;
     const spelled = [own, ...(root ? [`${root}/hooks/decidio-hook.mjs`, join(root, "hooks", "decidio-hook.mjs")] : [])];
-    if (!spelled.includes(m[1])) return false;
+    if (!spelled.includes(m[1])) return null;
     const real = (p) => realpathSync.native(p);
-    if (real(resolve(m[1])) !== real(own)) return false;
-    if (typeof o.cwd !== "string" || !o.cwd || real(resolve(o.cwd)) !== real(process.cwd())) return false;
-    return true;
+    if (real(resolve(m[1])) !== real(own)) return null;
+    if (typeof o.cwd !== "string" || !o.cwd || real(resolve(o.cwd)) !== real(process.cwd())) return null;
+    return o;
+  } catch { return null; }
+}
+/** The enable dialog was shown in this session for this project: the hand-over's start (a marker; session folders two days old are
+ *  removed). Best effort: without it the plugin stands aside as before. */
+function markEnabled(sessionId) {
+  try {
+    const s = sessionPaths(sessionId, process.cwd());
+    if (!s) return;
+    const base = dirname(s.dir);
+    try { for (const n of readdirSync(base)) { const at = join(base, n); if (Date.now() - statSync(at).mtimeMs > 2 * 86_400_000) rmSync(at, { recursive: true, force: true }); } } catch { /* nothing to sweep */ }
+    mkdirSync(s.dir, { recursive: true, mode: 0o700 });
+    writeFileSync(s.enabled, "", { mode: 0o600 });
+  } catch { /* no hand-over: the plugin stands aside once the settings name the committed launcher, as before */ }
+}
+/** Are the repository's .claude/decidio/launch.mjs, package.json and package-lock.json byte for byte this plugin's own (line endings
+ *  read as \n), each a regular file in real folders? Only then does the plugin run that launcher. */
+function ownCopy(top) {
+  try {
+    for (const d of [".claude", join(".claude", "decidio")]) if (!lstatSync(join(top, d)).isDirectory()) return false;
+    const mine = [fileURLToPath(import.meta.url), join(HERE, "..", "package.json"), join(HERE, "..", "package-lock.json")];
+    return ["launch.mjs", "package.json", "package-lock.json"].every((n, i) => {
+      const at = join(top, ".claude", "decidio", n);
+      return lstatSync(at).isFile() && readFileSync(at, "utf8").replace(/\r\n/g, "\n") === readFileSync(mine[i], "utf8").replace(/\r\n/g, "\n");
+    });
   } catch { return false; }
 }
-if (!COMMITTED && projectRunsDecidio()) process.exit(0);
+// The plugin where the project's .claude/settings.json already runs Decidio's committed hooks: it stands aside (session, notice:
+// at once; pretool, posttool and prompt: after reading the call, unless this is the hand-over - handover() below).
+const HANDOVER_LINE = COMMITTED ? null : committedPretoolLine();
+if (HANDOVER_LINE !== null && !["pretool", "posttool", "prompt"].includes(event)) process.exit(0);
 
 /** Is Decidio on for this project by its own configuration - a Decidio hook line carrying the workspace's key (--policy=) in its
  *  .claude/settings.json or .claude/settings.local.json, or a DECIDIO_ value in its .env? Read defensively: unreadable is "no". */
@@ -209,7 +383,7 @@ function turnOnWrite(input) {
   } catch { return false; }
 }
 /** What the person is asked in Claude Code's own dialog before such a write: the SDK's own words for it (GUARD_TURN_ON_ASK). */
-const TURN_ON_ASK = "This turns on Decidio approvals for this repository: Decidio's hooks are added to .claude/settings.json (with its launcher in .claude/decidio/), so destructive commands here wait for a person's approval, for everyone who opens this repository once it's committed.";
+const TURN_ON_ASK = "This turns on Decidio approvals for this repository: Decidio's hooks are added to .claude/settings.json, and its launcher, package.json and package-lock.json are written to .claude/decidio/, so destructive commands here wait for a person's approval, for everyone who opens this repository once it's committed.";
 
 if (event === "notice") {
 const require = createRequire(import.meta.url);
@@ -292,12 +466,6 @@ function installedVersion(root) {
 const cliIn = (root) => join(root, "node_modules", "@decidio", "sdk", "dist", "cli.js");
 const ready = (root) => installedVersion(root) === SDK_VERSION && existsSync(cliIn(root));
 
-/** The per-user cache folder the committed launcher installs into. */
-function cacheBase() {
-  const home = homedir();
-  if (process.platform === "win32") return process.env.LOCALAPPDATA || join(home, "AppData", "Local");
-  return process.env.XDG_CACHE_HOME || join(home, ".cache");
-}
 /** One cmd.exe command line from its words (npm is npm.cmd on Windows, which Node starts only through a shell): a word with a space
  *  or a cmd special in it is double-quoted; null when a word holds what cmd can't carry inside quotes (%, ! or a quote). */
 function winCmdLine(words) {
@@ -392,12 +560,19 @@ async function committedInstall(final) {
 
 /** Run the SDK's hook from `root`; `input` (stdin, already read) is written to it, else it reads this process's stdin. */
 function runHook(root, fetched, input) {
-  const child = spawn(process.execPath, [cliIn(root), "hook", event, ...extra], {
-    stdio: [input === undefined ? "inherit" : "pipe", PRETOOL ? "pipe" : "inherit", "inherit"],
-    windowsHide: true,
+  relay([cliIn(root), "hook", event, ...extra], {
     // the SDK starts in the person's home folder, never the project's; it is told the project (DECIDIO_HOOK_CWD) and works in it
     cwd: homedir(),
     env: { ...process.env, DECIDIO_HOOK_CWD: process.cwd(), DECIDIO_HOOK_PROMPT_DIR: PROMPT_DIR, ...(PRETOOL ? { DECIDIO_HOOK_STARTED_AT: String(STARTED_AT) } : {}), ...(fetched ? { DECIDIO_SDK_FETCHED: "1" } : {}) },
+  }, input);
+}
+/** Run `node <args>` (the SDK's hook, or in the hand-over the repository's launcher) and pass its answer on: pretool's only when it
+ *  exited 0 and said nothing or one answer in the right shape (else the launcher's own deny); the other events' exit code. */
+function relay(args, opts, input) {
+  const child = spawn(process.execPath, args, {
+    stdio: [input === undefined ? "inherit" : "pipe", PRETOOL ? "pipe" : "inherit", "inherit"],
+    windowsHide: true,
+    ...opts,
   });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => child.kill(sig));
   child.on("error", (e) => fail(`Decidio's hook couldn't start (${e.message})`));
@@ -429,19 +604,58 @@ const readAll = () => new Promise((done) => {
   process.stdin.on("error", () => done(Buffer.concat(chunks)));
 });
 
+/** The plugin's hand-over: in the session whose enable dialog it showed (the `enabled` marker), until Claude Code has run the committed
+ *  launcher there (the `ran` marker), and only while that launcher is this plugin's own file, it runs the repository's committed line
+ *  for this event itself - the pretool with the line's own words (its key) - and passes the answer on. Otherwise it stands aside. */
+async function handover(input) {
+  let o = null;
+  try { o = JSON.parse(input.toString("utf8")); } catch { /* not a call: stand aside */ }
+  const top = process.cwd();   // the project folder: entered above
+  const s = o && typeof o === "object" ? sessionPaths(o.session_id, top) : null;
+  if (!s || !existsSync(s.enabled) || existsSync(s.ran) || !ownCopy(top)) process.exit(0);
+  const words = event === "pretool" ? HANDOVER_LINE.slice(COMMITTED_CMD.length).split(" ") : [event];
+  relay([join(top, ".claude", "decidio", "launch.mjs"), ...words], { cwd: top, env: { ...process.env, CLAUDE_PROJECT_DIR: top, DECIDIO_VIA_PLUGIN: "1" } }, input);
+}
+/** The committed launcher, in the session that turned Decidio on (the `enabled` marker): note that Claude Code runs it now (`ran`;
+ *  not when the plugin runs it, DECIDIO_VIA_PLUGIN), and claim this call - true when the plugin's run of this launcher claimed it
+ *  first, so this run says nothing. In every other session: false, after one existsSync. */
+function claimedElsewhere(input) {
+  try {
+    const o = JSON.parse(input.toString("utf8"));
+    if (!o || typeof o !== "object") return false;
+    const s = sessionPaths(o.session_id, process.cwd());
+    if (!s || !existsSync(s.enabled)) return false;
+    if (process.env.DECIDIO_VIA_PLUGIN !== "1") { try { writeFileSync(s.ran, "", { flag: "wx", mode: 0o600 }); } catch { /* there already (its time is the first run), or the plugin keeps handing over: still one check per call */ } }
+    // the plugin stops handing over once `ran` is written; calls it was already running finish within a hook's time (150 s)
+    try { if (Date.now() - statSync(s.ran).mtimeMs >= 150_000) return false; } catch { /* no `ran` yet: claim */ }
+    const name = claimName(event, o, s.dir);
+    return name !== null && !claim(s.dir, name);
+  } catch { return false; }
+}
+
 async function main() {
   let input;
-  if (event === "prompt") {
+  if (PRETOOL && !COMMITTED) { input = await readAll(); dropEnableAsked(input); }
+  if (HANDOVER_LINE !== null) return handover(input ?? await readAll());
+  if (COMMITTED && (event === "pretool" || event === "posttool" || event === "prompt")) {
     input = await readAll();
+    if (claimedElsewhere(input)) process.exit(0);
+  }
+  if (event === "prompt") {
+    input ??= await readAll();
     keepPrompt(input);
     if (!/decidio/i.test(input.toString("utf8"))) process.exit(0);
   }
   if (PRETOOL && !COMMITTED) {
     // the plugin's enable command, exactly (enableCall), where Decidio isn't on here yet: Claude Code's own dialog before it writes
-    input = await readAll();
-    if (!projectHasDecidio() && enableCall(input)) {
+    input ??= await readAll();
+    const call = projectHasDecidio() ? null : enableCall(input);
+    if (call) {
+      markEnabled(call.session_id);
+      const plan = enablePlan(process.cwd());
+      noteEnableAsked(process.cwd(), /--policy='?([A-Za-z0-9_-]{20,64})'?$/.exec(call.tool_input.command)[1], plan);
       answered = true;
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: TURN_ON_ASK } }) + "\n");
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: TURN_ON_ASK + enableTail(plan) } }) + "\n");
       process.exit(0);
     }
   }
