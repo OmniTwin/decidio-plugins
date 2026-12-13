@@ -47,7 +47,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.27.3";
+const SDK = "@decidio/sdk@0.27.4";
 const SDK_VERSION = SDK.slice(SDK.lastIndexOf("@") + 1);
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
 // The words the committed pretool line may add after its event: an unconnected computer is told once, and the workspace's key.
