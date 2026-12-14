@@ -38,9 +38,9 @@ The assistant cannot approve, change a policy, or seal or edit a decision record
    - **In the Claude app:** Customize › Plugins › Add › Add marketplace, enter `OmniTwin/decidio-plugins`, then add `decidio`.
      Your workspace admin can add it for everyone.
    - **In Claude Code:** `/plugin marketplace add OmniTwin/decidio-plugins`, then `claude plugin install decidio@decidio`.
-   - **In Codex:** `codex plugin marketplace add OmniTwin/decidio-plugins`, then install `decidio` from the plugin list.
-   - **In Cursor:** add `decidio` from the Cursor Marketplace, or Customize › From GitHub Repository with
-     `OmniTwin/decidio-plugins`.
+   - **In Codex:** add `https://mcp.decidioai.com/mcp` as an MCP server. Codex gets the Decidio connector this way, without
+     this plugin's skill.
+   - **In Cursor:** Customize › From GitHub Repository with `OmniTwin/decidio-plugins`, then install `decidio`.
 2. Open the Decidio connector and sign in with your Decidio account.
 
 Ask a work question as you normally would; the assistant checks Decidio when it is relevant. For a person's approval before a

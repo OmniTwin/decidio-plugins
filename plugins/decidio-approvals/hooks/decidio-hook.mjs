@@ -47,7 +47,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.27.5";
+const SDK = "@decidio/sdk@0.27.6";
 const SDK_VERSION = SDK.slice(SDK.lastIndexOf("@") + 1);
 // The launchers of Decidio's earlier releases (sha256 of the file, line endings read as \n), and the SDK each one pins: a repository
 // whose .claude/decidio/launch.mjs is one of these can be moved to this release by `decidio update` (UPDATE below). Each release adds
@@ -58,6 +58,7 @@ const RELEASED_LAUNCHERS = {
   "a26b98be8f529031abb17fca3cc0cd37310857d6727ef45965fc0188d4cafeda": "0.27.2",
   "28d55719d0b5032d00da1f9068b4df4fd6047e81dea60e3442d45bf6acaa855e": "0.27.3",
   "9a50d8c67a8b1b87127cff9dc114c1d9aae811330db89c7db95db98ec224ff51": "0.27.4",
+  "851cd83d0e280fe1e1c2c8f04087378feae6f9dc68079a9b6f07d2896ac022a5": "0.27.5",
 };
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
 // The words the committed pretool line may add after its event: an unconnected computer is told once, and the workspace's key.
@@ -434,23 +435,22 @@ function updatePrompt(input) {
 }
 /** The relay: Claude is told the hook handled the prompt and the one line to reply with (the SDK's own shape for "decidio pause"). */
 const relayLine = (heard, line) => JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: `Decidio's hook has already handled "${heard}" - there is nothing for you to run or call. Reply to the user with exactly this line and nothing else: ${line}` } }) + "\n";
-/** session only (the plugin, in a repository that runs the committed launcher): the one line that says this repository's Decidio is an
- *  earlier release and how to update it - once per session (SessionStart also fires on resume, clear and compact), or null. No network:
- *  the plugin's own release is the newer one. Not for a pre-release or DECIDIO_NO_UPDATE_CHECK. */
-async function updateNotice() {
+/** prompt only (the plugin, in a repository that runs the committed launcher): the one line that says this repository's Decidio is an
+ *  earlier release and how to update it - once per session, on the person's first prompt that isn't a "decidio ..." word, or null. No
+ *  network: the plugin's own release is the newer one. Not for a pre-release or DECIDIO_NO_UPDATE_CHECK. */
+// On the first prompt, not at SessionStart: in a cloud session the plugin can finish loading after the session started, and Claude
+// Code then drops that plugin's SessionStart output (its systemMessage and context). A prompt's context reaches Claude everywhere.
+function updateNotice(input) {
   try {
     if (process.env.DECIDIO_NO_UPDATE_CHECK || !/^\d+\.\d+\.\d+$/.test(SDK_VERSION)) return null;
+    let o = null;
+    try { o = JSON.parse(input.toString("utf8")); } catch { return null; }
+    if (!o || typeof o !== "object" || typeof o.prompt !== "string" || /^\s*decidio\b/i.test(o.prompt)) return null;   // the hook's own words first
+    if (o.source != null && o.source !== "user") return null;
     const top = process.env.CLAUDE_PROJECT_DIR || process.cwd();
     const s = repoSetup(top);
     if (!s.from) return null;
-    let timer;
-    // stdin read here (the file's readAll is defined further down, in the SDK's block)
-    const all = new Promise((done) => { const chunks = []; process.stdin.on("data", (c) => chunks.push(c)); process.stdin.on("end", () => done(Buffer.concat(chunks))); process.stdin.on("error", () => done(null)); });
-    const raw = await Promise.race([all, new Promise((res) => { timer = setTimeout(() => res(null), 300); })]);
-    clearTimeout(timer);
-    let id = null;
-    try { id = raw ? JSON.parse(raw.toString("utf8"))?.session_id : null; } catch { /* no session id */ }
-    const paths = sessionPaths(id, top);
+    const paths = sessionPaths(o.session_id, top);
     if (!paths) return null;
     const mark = join(paths.dir, `update-said-${sha40(realpathSync.native(top))}`);
     if (existsSync(mark)) return null;
@@ -459,6 +459,8 @@ async function updateNotice() {
     return `Decidio: this repository's Decidio runs ${s.from}, and ${SDK_VERSION} is out. Type "decidio update" to update it here: it rewrites Decidio's four files to ${SDK_VERSION} and, on a branch that isn't the default, commits and pushes them.`;
   } catch { return null; }
 }
+/** The notice for Claude: tell the person the line once, then do what they asked (the prompt goes on). */
+const noticeContext = (line) => JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: `Decidio's hook has a one-line notice for the user. Start your reply with this line, as written, once, then do what they asked: ${line}` } }) + "\n";
 /** The plugin's pretool: is this call exactly the enable command for this project - `node "<this launcher>" enable --policy='<key>'`
  *  (the skill's form; the key unquoted too, so that line is asked as well), the launcher spelled as Node resolved it or as
  *  $CLAUDE_PLUGIN_ROOT gives it (and the same file by its real path), run from the project folder? The call when it is; null for
@@ -507,11 +509,6 @@ function ownCopy(top) {
 // The plugin where the project's .claude/settings.json already runs Decidio's committed hooks: it stands aside (session, notice:
 // at once; pretool, posttool and prompt: after reading the call, unless this is the hand-over - handover() below).
 const HANDOVER_LINE = COMMITTED ? null : committedPretoolLine();
-if (HANDOVER_LINE !== null && event === "session") {
-  const line = await updateNotice();
-  if (line) process.stdout.write(JSON.stringify({ systemMessage: line }) + "\n");
-  process.exit(0);
-}
 if (HANDOVER_LINE !== null && !["pretool", "posttool", "prompt"].includes(event)) process.exit(0);
 
 /** Is Decidio on for this project by its own configuration - a Decidio hook line carrying the workspace's key (--policy=) in its
@@ -806,6 +803,8 @@ async function main() {
     input ??= await readAll();
     const line = updatePrompt(input);
     if (line !== null) { process.stdout.write(relayLine("decidio update", line)); process.exit(0); }
+    const notice = updateNotice(input);
+    if (notice !== null) { process.stdout.write(noticeContext(notice)); process.exit(0); }
   }
   if (HANDOVER_LINE !== null) return handover(input ?? await readAll());
   if (COMMITTED && (event === "pretool" || event === "posttool" || event === "prompt")) {
