@@ -47,8 +47,18 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.27.4";
+const SDK = "@decidio/sdk@0.27.5";
 const SDK_VERSION = SDK.slice(SDK.lastIndexOf("@") + 1);
+// The launchers of Decidio's earlier releases (sha256 of the file, line endings read as \n), and the SDK each one pins: a repository
+// whose .claude/decidio/launch.mjs is one of these can be moved to this release by `decidio update` (UPDATE below). Each release adds
+// the one before it.
+const RELEASED_LAUNCHERS = {
+  "7a3441a7674c36eb53dbfcedff3f79b05313a13b7a03f0cdcce19c6fb151bd69": "0.27.0",
+  "edee8dd07469b937d8b2e7ed693cedfb56633ff57c746bd5b0c68dc374b2e3c2": "0.27.1",
+  "a26b98be8f529031abb17fca3cc0cd37310857d6727ef45965fc0188d4cafeda": "0.27.2",
+  "28d55719d0b5032d00da1f9068b4df4fd6047e81dea60e3442d45bf6acaa855e": "0.27.3",
+  "9a50d8c67a8b1b87127cff9dc114c1d9aae811330db89c7db95db98ec224ff51": "0.27.4",
+};
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
 // The words the committed pretool line may add after its event: an unconnected computer is told once, and the workspace's key.
 const EXTRA_ARG = /^(?:--unconnected=tell|--policy=[A-Za-z0-9_-]{20,64})$/;
@@ -138,6 +148,8 @@ function claimName(ev, o, dir) {
 // branch, or where it can't tell the default, it commits nothing. A commit or push that fails is said; the files stay written.
 const POLICY_KEY = /^[A-Za-z0-9_-]{20,64}$/;
 const COMMITTED_CMD = 'node "$CLAUDE_PROJECT_DIR/.claude/decidio/launch.mjs" ';
+// One of Decidio's committed hook lines, exactly (its workspace key, on the pretool line, captured).
+const LAUNCHER_LINE = /^node "\$CLAUDE_PROJECT_DIR\/\.claude\/decidio\/launch\.mjs" (?:pretool|posttool|session|prompt|notice)(?: --unconnected=tell)?(?: --policy=([A-Za-z0-9_-]{20,64}))?$/;
 /** The repository's hook set, from this plugin's hooks.json: every event, matcher, if, timeout, onFailure and statusMessage, each line
  *  running .claude/decidio/launch.mjs, the pretool with the workspace's key. */
 function committedHooks(key) {
@@ -233,7 +245,10 @@ function enableRepo(args) {
   if (args.length !== 1 || key === undefined || !POLICY_KEY.test(key)) stop("the command takes exactly --policy='<the policyKey enable_guard returned>', 20 to 64 letters, digits, - or _");
   const top = process.cwd();
   if (!existsSync(join(top, ".git"))) stop(`run it from the repository's top folder (${top} has no .git)`);
-  if (projectHasDecidio()) stop("Decidio is already on in this repository (.claude/settings.json, .claude/settings.local.json or .env)");
+  if (projectHasDecidio()) {
+    const older = repoSetup(top);
+    stop(older.from ? `Decidio is already on in this repository, at ${older.from}; to update it to ${SDK_VERSION} here, type "decidio update" in this session yourself` : "Decidio is already on in this repository (.claude/settings.json, .claude/settings.local.json or .env)");
+  }
   // no link on the way (the files would land in its target): .claude and .claude/decidio are real folders where they exist, and
   // the settings file and the three files are regular files
   for (const p of [".claude", join(".claude", "decidio")]) { try { if (!lstatSync(join(top, p)).isDirectory()) stop(`${p} isn't a folder (a link or a file)`); } catch (e) { if (e?.code !== "ENOENT") stop(`${p} can't be read`); } }
@@ -298,6 +313,152 @@ function enableRepo(args) {
   process.exit(0);
 }
 if (!COMMITTED && event === "enable") enableRepo(process.argv.slice(3));
+// UPDATE (the plugin only; the person's own typed "decidio update", answered by the plugin's prompt hook in a repository whose
+// .claude/settings.json runs the committed launcher). It moves an earlier release's setup to this release: the three files in
+// .claude/decidio/ become this plugin's, and Decidio's hook groups in .claude/settings.json become this release's (the workspace key and
+// every other setting kept). It changes nothing, and says why, when the launcher isn't one of Decidio's released ones (it was edited, or
+// it is newer), package.json was edited, a hook group mixes Decidio's command with another, the groups carry more than one key, Decidio
+// is also on by other configuration, a folder or file on the way is a link, or this plugin is a pre-release. Then it starts the new
+// release's download in the background (`warm`) and, with enable's git rules, commits the four files on a branch other than the default
+// as "Update Decidio approvals to <version>" and pushes the branch to origin. A typed command is the person's consent, as for
+// "decidio pause"; a prompt Claude Code marks as not the person's changes nothing.
+/** A version a.b.c newer than b.c.d (plain releases only). */
+function semverNewer(a, b) {
+  const pa = /^(\d+)\.(\d+)\.(\d+)$/.exec(a), pb = /^(\d+)\.(\d+)\.(\d+)$/.exec(b);
+  if (!pa || !pb) return false;
+  for (let i = 1; i <= 3; i++) { if (Number(pa[i]) !== Number(pb[i])) return Number(pa[i]) > Number(pb[i]); }
+  return false;
+}
+/** The repository's committed setup, read only: { from, key, doc } when it is an earlier Decidio release this one can replace, { same }
+ *  when it is this release, else { problem } (why it can't be updated). */
+function repoSetup(top) {
+  const sha = (t) => createHash("sha256").update(t.replace(/\r\n/g, "\n"), "utf8").digest("hex");
+  try {
+    for (const d of [".claude", join(".claude", "decidio")]) if (!lstatSync(join(top, d)).isDirectory()) return { problem: `${d} isn't a folder (a link or a file)` };
+    for (const f of [join(".claude", "settings.json"), ...["launch.mjs", "package.json", "package-lock.json"].map((n) => join(".claude", "decidio", n))]) if (!lstatSync(join(top, f)).isFile()) return { problem: `${f.split(sep).join("/")} isn't a regular file` };
+  } catch { return { problem: "one of Decidio's four files isn't there" }; }
+  let launcher, pkg, doc;
+  try { launcher = readFileSync(join(top, ".claude", "decidio", "launch.mjs"), "utf8"); } catch { return { problem: ".claude/decidio/launch.mjs can't be read" }; }
+  const mine = sha(readFileSync(fileURLToPath(import.meta.url), "utf8"));
+  if (sha(launcher) === mine) return { same: true };
+  const from = RELEASED_LAUNCHERS[sha(launcher)];
+  if (!from) return { problem: ".claude/decidio/launch.mjs isn't one of Decidio's released launchers (it was changed, or it is from a newer release than this plugin's - update the plugin instead)" };
+  if (!/^\d+\.\d+\.\d+$/.test(SDK_VERSION) || !semverNewer(SDK_VERSION, from)) return { problem: `this plugin's release (${SDK_VERSION}) isn't a newer release than the repository's (${from})` };
+  try { pkg = JSON.parse(readFileSync(join(top, ".claude", "decidio", "package.json"), "utf8")); } catch { return { problem: ".claude/decidio/package.json isn't valid JSON" }; }
+  const deps = pkg && typeof pkg === "object" ? pkg.dependencies : null;
+  if (!deps || typeof deps !== "object" || JSON.stringify(Object.keys(deps)) !== '["@decidio/sdk"]' || deps["@decidio/sdk"] !== from) return { problem: `.claude/decidio/package.json was changed (it must pin only @decidio/sdk ${from}, as its launcher does)` };
+  try { doc = JSON.parse(readFileSync(join(top, ".claude", "settings.json"), "utf8")); } catch { return { problem: ".claude/settings.json isn't valid JSON" }; }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc) || !doc.hooks || typeof doc.hooks !== "object" || Array.isArray(doc.hooks)) return { problem: ".claude/settings.json has no hooks object" };
+  const keys = new Set();
+  for (const list of Object.values(doc.hooks)) {
+    if (!Array.isArray(list)) return { problem: ".claude/settings.json has a hooks event that isn't a list" };
+    for (const g of list) {
+      const hs = g && Array.isArray(g.hooks) ? g.hooks : [];
+      const ours = hs.filter((h) => h && typeof h.command === "string" && h.command.startsWith(COMMITTED_CMD));
+      if (ours.length && ours.length !== hs.length) return { problem: "a hook group in .claude/settings.json runs Decidio's launcher beside another command" };
+      if (!ours.length && hs.some(decidioHandler)) return { problem: "Decidio is also on in .claude/settings.json by another hook line" };
+      for (const h of ours) { const m = LAUNCHER_LINE.exec(h.command); if (!m || h.args !== undefined) return { problem: "a Decidio hook line in .claude/settings.json was changed" }; if (m[1]) keys.add(m[1]); }
+    }
+  }
+  if (keys.size !== 1) return { problem: keys.size ? "Decidio's hook lines in .claude/settings.json carry more than one workspace key" : "Decidio's hook lines in .claude/settings.json carry no workspace key" };
+  for (const f of ["settings.local.json"]) {
+    try { const t = readFileSync(join(top, ".claude", f), "utf8"); if (/decidio/i.test(t) && /--policy=[A-Za-z0-9_-]{20,64}/.test(t)) return { problem: `Decidio is also on here by .claude/${f}` }; } catch { /* no such file */ }
+  }
+  try { if (/^\s*(?:export\s+)?DECIDIO_[A-Z_]+\s*=/m.test(readFileSync(join(top, ".env"), "utf8"))) return { problem: "Decidio is also on here by .env" }; } catch { /* no .env */ }
+  return { from, key: [...keys][0], doc };
+}
+/** Write `text` to `to` through a temporary file beside it, renamed into place (a hook may be reading the file at that moment). */
+function writeInPlace(to, text) {
+  const tmp = `${to}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, to);
+}
+/** `decidio update` in the repository `top`: the one line to tell the person. */
+function updateRepo(top) {
+  const not = (why) => `Decidio: this repository's Decidio wasn't updated - ${why}. Nothing was changed.`;
+  if (!existsSync(join(top, ".git"))) return not(`this folder (${top}) isn't a repository's top`);
+  const s = repoSetup(top);
+  if (s.same) return `Decidio: this repository's Decidio already runs ${SDK_VERSION}, this plugin's release. Nothing was changed.`;
+  if (s.problem) return not(s.problem);
+  const texts = [];
+  for (const [name, from] of [["launch.mjs", fileURLToPath(import.meta.url)], ["package.json", join(HERE, "..", "package.json")], ["package-lock.json", join(HERE, "..", "package-lock.json")]]) {
+    try { texts.push([join(top, ".claude", "decidio", name), readFileSync(from, "utf8").replace(/\r\n/g, "\n")]); }
+    catch { return not(`the plugin's ${name} is missing (reinstall the decidio-approvals plugin)`); }
+  }
+  let hooks;
+  try { hooks = committedHooks(s.key); } catch { return not("the plugin's hooks/hooks.json can't be read (reinstall the decidio-approvals plugin)"); }
+  const plan = enablePlan(top);
+  if (plan.refuse) return not(plan.refuse);
+  // Decidio's groups out, this release's in at the end of each event's list; every other group, and every other setting, as it was
+  const merged = { ...s.doc, hooks: {} };
+  for (const [ev, list] of Object.entries(s.doc.hooks)) {
+    const kept = list.filter((g) => !(g && Array.isArray(g.hooks) && g.hooks.some((h) => h && typeof h.command === "string" && h.command.startsWith(COMMITTED_CMD))));
+    if (kept.length || hooks[ev]) merged.hooks[ev] = kept;
+  }
+  for (const [ev, groups] of Object.entries(hooks)) merged.hooks[ev] = [...(merged.hooks[ev] ?? []), ...groups];
+  try {
+    for (const [to, text] of texts) writeInPlace(to, text);
+    writeInPlace(join(top, ".claude", "settings.json"), JSON.stringify(merged, null, 2) + "\n");
+  } catch (e) { return `Decidio: the update stopped partway (${e instanceof Error ? e.message : String(e)}) - check .claude/decidio/ and .claude/settings.json with git status, and restore them with git checkout if they changed.`; }
+  try { spawn(process.execPath, [join(top, ".claude", "decidio", "launch.mjs"), "warm"], { cwd: top, detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, CLAUDE_PROJECT_DIR: top } }).unref(); } catch { /* the first hook downloads it instead */ }
+  const message = `Update Decidio approvals to ${SDK_VERSION}`;
+  const how = `git add ${SETUP_FILES.join(" ")} && git commit -m "${message}"`;
+  let said = ` Nothing was committed: ${plan.why}. To commit it: ${how}`;
+  if (plan.commit) {
+    // within the prompt hook's 15 s (Claude Code's limit for it, the SDK's own too): add 2 s, commit 4 s, push 7 s
+    const add = git(top, ["add", "--", ...SETUP_FILES], 2_000);
+    const made = add.code === 0 ? git(top, ["commit", "-q", "-m", message, "--", ...SETUP_FILES], 4_000) : add;
+    if (made.code !== 0) said = ` It wasn't committed (git said: ${gitSays(made)}); to commit it: ${how}`;
+    else {
+      const sha = git(top, ["rev-parse", "--short", "HEAD"]).out;
+      said = ` Committed to "${plan.branch}"${sha ? ` as ${sha}` : ""} ("${message}").`;
+      if (!plan.push) said += " Not pushed: there is no remote named origin.";
+      else {
+        const pushed = git(top, ["push", "-u", "origin", plan.branch], 7_000);
+        // a push sends every commit of the branch origin doesn't have: the line names the earlier ones (counted before the update's commit)
+        const earlier = !plan.ahead ? "" : `, with ${plan.ahead === 1 ? "1 earlier commit" : `${plan.ahead} earlier commits`} of this branch that origin didn't have`;
+        said += pushed.code === 0 ? ` Pushed "${plan.branch}" to origin${earlier}.` : ` The push didn't finish (git said: ${gitSays(pushed)}), so the commit is on this computer only; run git push -u origin ${plan.branch} when you can.`;
+      }
+    }
+  }
+  return `Decidio: this repository's Decidio is updated from ${s.from} to ${SDK_VERSION}: .claude/decidio/launch.mjs, package.json and package-lock.json are this release's, and so are Decidio's hooks in .claude/settings.json (its workspace key and every other setting kept). It takes effect from the next command in this session; the new release is being downloaded in the background.${said}`;
+}
+/** prompt only (the plugin, in a repository that runs the committed launcher): is this the person's own "decidio update"? Then the
+ *  answer, as the line Claude is told to reply with; else null (the prompt goes on as before). */
+function updatePrompt(input) {
+  let o;
+  try { o = JSON.parse(input.toString("utf8")); } catch { return null; }
+  if (!o || typeof o !== "object" || typeof o.prompt !== "string" || !/^\s*decidio\s+update\s*[.!]?\s*$/i.test(o.prompt)) return null;
+  if (o.source != null && o.source !== "user") return 'Decidio: "decidio update" works only on a prompt you type yourself - nothing was changed.';
+  try { return updateRepo(process.cwd()); } catch (e) { return `Decidio: the update failed (${e instanceof Error ? e.message : String(e)}) - check .claude/decidio/ and .claude/settings.json with git status.`; }
+}
+/** The relay: Claude is told the hook handled the prompt and the one line to reply with (the SDK's own shape for "decidio pause"). */
+const relayLine = (heard, line) => JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: `Decidio's hook has already handled "${heard}" - there is nothing for you to run or call. Reply to the user with exactly this line and nothing else: ${line}` } }) + "\n";
+/** session only (the plugin, in a repository that runs the committed launcher): the one line that says this repository's Decidio is an
+ *  earlier release and how to update it - once per session (SessionStart also fires on resume, clear and compact), or null. No network:
+ *  the plugin's own release is the newer one. Not for a pre-release or DECIDIO_NO_UPDATE_CHECK. */
+async function updateNotice() {
+  try {
+    if (process.env.DECIDIO_NO_UPDATE_CHECK || !/^\d+\.\d+\.\d+$/.test(SDK_VERSION)) return null;
+    const top = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+    const s = repoSetup(top);
+    if (!s.from) return null;
+    let timer;
+    // stdin read here (the file's readAll is defined further down, in the SDK's block)
+    const all = new Promise((done) => { const chunks = []; process.stdin.on("data", (c) => chunks.push(c)); process.stdin.on("end", () => done(Buffer.concat(chunks))); process.stdin.on("error", () => done(null)); });
+    const raw = await Promise.race([all, new Promise((res) => { timer = setTimeout(() => res(null), 300); })]);
+    clearTimeout(timer);
+    let id = null;
+    try { id = raw ? JSON.parse(raw.toString("utf8"))?.session_id : null; } catch { /* no session id */ }
+    const paths = sessionPaths(id, top);
+    if (!paths) return null;
+    const mark = join(paths.dir, `update-said-${sha40(realpathSync.native(top))}`);
+    if (existsSync(mark)) return null;
+    mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
+    writeFileSync(mark, "", { mode: 0o600 });
+    return `Decidio: this repository's Decidio runs ${s.from}, and ${SDK_VERSION} is out. Type "decidio update" to update it here: it rewrites Decidio's four files to ${SDK_VERSION} and, on a branch that isn't the default, commits and pushes them.`;
+  } catch { return null; }
+}
 /** The plugin's pretool: is this call exactly the enable command for this project - `node "<this launcher>" enable --policy='<key>'`
  *  (the skill's form; the key unquoted too, so that line is asked as well), the launcher spelled as Node resolved it or as
  *  $CLAUDE_PLUGIN_ROOT gives it (and the same file by its real path), run from the project folder? The call when it is; null for
@@ -346,6 +507,11 @@ function ownCopy(top) {
 // The plugin where the project's .claude/settings.json already runs Decidio's committed hooks: it stands aside (session, notice:
 // at once; pretool, posttool and prompt: after reading the call, unless this is the hand-over - handover() below).
 const HANDOVER_LINE = COMMITTED ? null : committedPretoolLine();
+if (HANDOVER_LINE !== null && event === "session") {
+  const line = await updateNotice();
+  if (line) process.stdout.write(JSON.stringify({ systemMessage: line }) + "\n");
+  process.exit(0);
+}
 if (HANDOVER_LINE !== null && !["pretool", "posttool", "prompt"].includes(event)) process.exit(0);
 
 /** Is Decidio on for this project by its own configuration - a Decidio hook line carrying the workspace's key (--policy=) in its
@@ -636,6 +802,11 @@ function claimedElsewhere(input) {
 async function main() {
   let input;
   if (PRETOOL && !COMMITTED) { input = await readAll(); dropEnableAsked(input); }
+  if (HANDOVER_LINE !== null && event === "prompt") {
+    input ??= await readAll();
+    const line = updatePrompt(input);
+    if (line !== null) { process.stdout.write(relayLine("decidio update", line)); process.exit(0); }
+  }
   if (HANDOVER_LINE !== null) return handover(input ?? await readAll());
   if (COMMITTED && (event === "pretool" || event === "posttool" || event === "prompt")) {
     input = await readAll();

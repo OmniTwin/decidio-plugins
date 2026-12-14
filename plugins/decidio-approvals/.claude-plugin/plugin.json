@@ -1,7 +1,7 @@
 {
   "name": "decidio-approvals",
   "displayName": "Decidio for coding",
-  "version": "0.16.4",
+  "version": "0.16.5",
   "description": "Run Claude Code in auto mode with confidence: everything runs except destructive commands, which wait for a person's approval. Where Claude Code's rules can only block, Decidio asks a person, and each approval is a sealed receipt for that exact command. Approvals come by phone, Slack, Teams or the web. It holds rm -rf, force-push, DROP TABLE, terraform apply, kubectl delete, npm publish and curl | sh. Enabling it commits the setup to your branch and pushes it. Also sets up deploy approvals.",
   "author": {
     "name": "OmniTwin Technologies Inc.",

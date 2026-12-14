@@ -23,11 +23,11 @@ separate install, if you want it too.
 
 ## What it installs
 
-- **Decidio's SDK, pinned.** The plugin's `package.json` pins `@decidio/sdk@0.27.4`, and its `package-lock.json` holds the
+- **Decidio's SDK, pinned.** The plugin's `package.json` pins `@decidio/sdk@0.27.5`, and its `package-lock.json` holds the
   sha512 checksum of each package npm serves for it. Claude Code installs them from npm into the plugin's own folder when you
   install the plugin, checked against those checksums and with no install scripts run. The plugin's own hooks download nothing
   else. Two things you choose do, both described below: turning a repository on (each computer that opens it installs the
-  same pinned packages once) and setting up deploy approvals, which runs `npx -y @decidio/sdk@0.27.4`: `github init` to write
+  same pinned packages once) and setting up deploy approvals, which runs `npx -y @decidio/sdk@0.27.5`: `github init` to write
   the two workflow files (or Claude writes them from the skill's templates where `npx` isn't available), then, for the
   lockdown, `github lockdown --dry-run` (it changes nothing) and `github lockdown --yes` only after your yes to its plan.
   Outside turning a repository on, the plugin never downloads Decidio's code itself. Turning a repository on starts the
@@ -89,7 +89,7 @@ hooks (below), the plugin's hooks stand aside there, so no command is asked abou
 - **On a computer an administrator locked to Decidio**: commands that ran while Decidio couldn't be reached are logged on the
   computer and filed with Decidio at the next session start.
 - **It reads** the prompts it kept (never the session's transcript), git's name for the repository, branch and commit, and this
-  computer's Decidio connection (set up by `npx @decidio/sdk@0.27.4 connect`), or `DECIDIO_API_TOKEN` from
+  computer's Decidio connection (set up by `npx @decidio/sdk@0.27.5 connect`), or `DECIDIO_API_TOKEN` from
   your shell or the project's `.env`.
 
 ## Its tools
@@ -99,7 +99,7 @@ hooks (below), the plugin's hooks stand aside there, so no command is asked abou
 - `guard_pause` **asks a person** to confirm pausing the guard for one session, and returns the pause once they do.
 - `connect_device` **connects a computer** to your Decidio workspace, from the code Decidio's hook showed on it, and returns a
   one-time ticket. With this plugin, its skill finishes the connection; on a computer without it, the person runs
-  `npx @decidio/sdk@0.27.4 connect --ticket <ticket>` there.
+  `npx @decidio/sdk@0.27.5 connect --ticket <ticket>` there.
 - `enable_guard` returns what turning approvals on for a repository needs: the workspace's key for the hook line, who
   approves, and the steps to check it works.
 
@@ -129,6 +129,25 @@ Ask Claude to enable Decidio. With your approval it changes your repository, and
   against the checksums in `.claude/decidio/package-lock.json` (npm refuses a package whose checksum differs, and nothing
   runs), and the session says so once.
 
+### Updating a repository's Decidio
+
+When a repository's committed Decidio is from an earlier release than this plugin's, a session that opens it says so once, at its
+start, naming both releases. Type `decidio update`, as a prompt of its own, to update it in that session; Claude runs nothing
+for it, and there is no dialog, because you typed it. Decidio's hook then:
+
+- checks that `.claude/decidio/launch.mjs` is one of Decidio's released launchers, unchanged, that `.claude/decidio/package.json`
+  pins the same release, and that Decidio's hook lines in `.claude/settings.json` are its own, with one workspace key; otherwise
+  it changes nothing and says why;
+- rewrites `.claude/decidio/launch.mjs`, `package.json` and `package-lock.json` to this plugin's, and Decidio's hooks in
+  `.claude/settings.json` to this release's, with the same workspace key, keeping every other setting and hook as it was;
+- on a branch other than your default branch, commits those four files, and only them, as "Update Decidio approvals to
+  <version>", and pushes the branch (saying how many earlier commits of the branch the push sends too); on the default branch,
+  it commits nothing and gives you the commit command. It changes
+  nothing if other changes are staged or a merge or rebase is in progress.
+
+The update takes effect from the next command, and the new release downloads in the background. It never moves a repository to
+an older release, or to a pre-release. Set `DECIDIO_NO_UPDATE_CHECK=1` to stop the notice.
+
 To turn it off: remove Decidio's hooks from `.claude/settings.json` and the `.claude/decidio/` folder (Decidio asks a person
 before a change that removes its hooks), turn coding agents off in Decidio (Settings → Coding agents), or pause it for one
 session by typing `decidio pause`. Uninstalling the plugin removes its own hooks and tools. Claude can't disable or uninstall
@@ -142,6 +161,6 @@ the plugin, or edit its files or Claude Code's settings to switch it off, withou
    - **In the Claude app** (for Cowork): Customize › Plugins › Add › Add marketplace, enter `OmniTwin/decidio-plugins`, then
      add `decidio-approvals`.
 2. The first destructive command shows a link: the workspace owner opens it, checks the code and taps Allow, once for
-   every project on this computer. Or run `npx @decidio/sdk@0.27.4 connect` yourself.
+   every project on this computer. Or run `npx @decidio/sdk@0.27.5 connect` yourself.
 
 Privacy: https://decidioai.com/privacy/product - License: MIT - Publisher: OmniTwin Technologies Inc.
