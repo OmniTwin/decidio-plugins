@@ -47,7 +47,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const SDK = "@decidio/sdk@0.27.6";
+const SDK = "@decidio/sdk@0.27.7";
 const SDK_VERSION = SDK.slice(SDK.lastIndexOf("@") + 1);
 // The launchers of Decidio's earlier releases (sha256 of the file, line endings read as \n), and the SDK each one pins: a repository
 // whose .claude/decidio/launch.mjs is one of these can be moved to this release by `decidio update` (UPDATE below). Each release adds
@@ -59,6 +59,7 @@ const RELEASED_LAUNCHERS = {
   "28d55719d0b5032d00da1f9068b4df4fd6047e81dea60e3442d45bf6acaa855e": "0.27.3",
   "9a50d8c67a8b1b87127cff9dc114c1d9aae811330db89c7db95db98ec224ff51": "0.27.4",
   "851cd83d0e280fe1e1c2c8f04087378feae6f9dc68079a9b6f07d2896ac022a5": "0.27.5",
+  "d8c2fe2d1e693dc8c981380447a6f40282504473f429a648e8a3e30c18b7ae72": "0.27.6",
 };
 const EVENTS = ["pretool", "posttool", "session", "prompt"];
 // The words the committed pretool line may add after its event: an unconnected computer is told once, and the workspace's key.
